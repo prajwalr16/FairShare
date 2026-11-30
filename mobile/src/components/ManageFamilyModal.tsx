@@ -81,8 +81,9 @@ export function ManageFamilyModal({
       setMode('form');
       setEditingFamilyId(initialEditFamily.id);
       setName(initialEditFamily.name);
-      setSelectedIds(initialEditFamily.members.map((m) => m.user_id));
-      setHeadUserId(initialEditFamily.head_user_id || null);
+      const famIds = initialEditFamily.members.map((m) => m.user_id);
+      setSelectedIds(famIds);
+      setHeadUserId(initialEditFamily.head_user_id || famIds[0] || null);
     } else if (families.length === 0 && canWrite) {
       setMode('form');
       setEditingFamilyId(null);
@@ -113,8 +114,9 @@ export function ManageFamilyModal({
     setErrorMsg(null);
     setEditingFamilyId(fam.id);
     setName(fam.name);
-    setSelectedIds(fam.members.map((m) => m.user_id));
-    setHeadUserId(fam.head_user_id || null);
+    const famIds = fam.members.map((m) => m.user_id);
+    setSelectedIds(famIds);
+    setHeadUserId(fam.head_user_id || famIds[0] || null);
     setMode('form');
   };
 
@@ -125,34 +127,38 @@ export function ManageFamilyModal({
       if (prev.includes(userId)) {
         const next = prev.filter((id) => id !== userId);
         if (headUserId === userId) {
-          setHeadUserId(null);
+          setHeadUserId(next[0] || null);
         }
         return next;
       }
-      return [...prev, userId];
+      const next = [...prev, userId];
+      if (!headUserId || !next.includes(headUserId)) {
+        setHeadUserId(userId);
+      }
+      return next;
     });
   };
 
   const handleSave = async () => {
-    const cleanName = name.trim();
-    if (!cleanName) {
-      await hapticWarning();
-      setErrorMsg('Please enter a family name (e.g. Sharma Family).');
-      return;
-    }
     if (selectedIds.length === 0) {
       await hapticWarning();
       setErrorMsg('Select at least one member for this family.');
       return;
     }
+    if (!headUserId || !selectedIds.includes(headUserId)) {
+      await hapticWarning();
+      setErrorMsg('Please select a Family Head / Default Payer.');
+      return;
+    }
 
+    const cleanName = name.trim();
     setBusy(true);
     setErrorMsg(null);
     try {
       const payload: FamilyMutationPayload = {
-        name: cleanName,
+        name: cleanName || null,
         member_user_ids: selectedIds,
-        head_user_id: headUserId && selectedIds.includes(headUserId) ? headUserId : null,
+        head_user_id: headUserId,
       };
       if (editingFamilyId) {
         await onUpdateFamily(editingFamilyId, payload);
@@ -343,14 +349,19 @@ export function ManageFamilyModal({
                     </Pressable>
                   )}
 
-                  <Text style={styles.label}>FAMILY NAME</Text>
+                  <Text style={styles.label}>FAMILY NAME (OPTIONAL)</Text>
                   <TextInput
                     value={name}
                     onChangeText={(txt) => {
                       setName(txt);
                       if (errorMsg) setErrorMsg(null);
                     }}
-                    placeholder="e.g. Sharma Family"
+                    placeholder={(() => {
+                      const headObj = selectedMemberObjects.find((m) => m.user_id === headUserId);
+                      return headObj
+                        ? `Auto: ${getMemberName(headObj)}'s Family (or type custom)`
+                        : "Leave blank to auto-name from Family Head";
+                    })()}
                     placeholderTextColor="#64748B"
                     style={styles.textInput}
                     maxLength={80}
@@ -428,7 +439,7 @@ export function ManageFamilyModal({
 
                   {selectedMemberObjects.length > 0 && (
                     <View style={styles.headSection}>
-                      <Text style={styles.label}>FAMILY HEAD / DEFAULT PAYER (OPTIONAL)</Text>
+                      <Text style={styles.label}>FAMILY HEAD / DEFAULT PAYER * (REQUIRED)</Text>
                       <ScrollView
                         horizontal
                         showsHorizontalScrollIndicator={false}
@@ -443,7 +454,8 @@ export function ManageFamilyModal({
                               style={[styles.headChip, isHead && styles.headChipActive]}
                               onPress={() => {
                                 void hapticSelection();
-                                setHeadUserId(isHead ? null : uid);
+                                setErrorMsg(null);
+                                setHeadUserId(uid);
                               }}
                             >
                               <Ionicons
