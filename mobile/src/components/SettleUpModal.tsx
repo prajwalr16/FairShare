@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,8 @@ import {
   Platform,
   Image,
   ScrollView,
+  KeyboardAvoidingView,
+  useWindowDimensions,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
@@ -47,6 +49,12 @@ export function SettleUpModal({
   onSubmit,
   groupName,
 }: SettleUpModalProps) {
+  const { height: windowHeight } = useWindowDimensions();
+  const sheetMaxHeight = Math.max(360, Math.round(windowHeight * 0.90));
+  const scrollViewRef = useRef<ScrollView>(null);
+  const upiCardYRef = useRef(0);
+  const qrLocalYRef = useRef(0);
+
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [upiId, setUpiId] = useState('');
@@ -57,6 +65,15 @@ export function SettleUpModal({
   const payeeKey = debt
     ? (debt.to_user_id || debt.to_name.toLowerCase().replace(/\s+/g, ''))
     : '';
+
+  useEffect(() => {
+    if (!showQr) return;
+    const timer = setTimeout(() => {
+      const targetY = Math.max(0, upiCardYRef.current + qrLocalYRef.current - 16);
+      scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
+    }, 90);
+    return () => clearTimeout(timer);
+  }, [showQr]);
 
   useEffect(() => {
     if (debt) {
@@ -221,206 +238,242 @@ export function SettleUpModal({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.modalOverlay}>
-        <View style={styles.settleSheet}>
-          {/* Header */}
-          <View style={styles.modalHeader}>
-            <View>
-              <Text style={styles.modalTitle}>Settle Up</Text>
-              <Text style={styles.modalSubtitle}>
-                Pay to <Text style={styles.highlightName}>{payeeName}</Text>
-              </Text>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={() => {
+            hapticSelection();
+            onClose();
+          }}
+          accessibilityLabel="Close settle up modal"
+        />
+
+        <KeyboardAvoidingView
+          style={[styles.keyboardWrapper, { maxHeight: sheetMaxHeight }]}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={[styles.settleSheet, { maxHeight: sheetMaxHeight }]}>
+            <View style={styles.dragHandle} />
+
+            {/* Pinned Header */}
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.modalTitle}>Settle Up</Text>
+                <Text style={styles.modalSubtitle}>
+                  Pay to <Text style={styles.highlightName}>{payeeName}</Text>
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  hapticSelection();
+                  onClose();
+                }}
+                hitSlop={10}
+              >
+                <Ionicons name="close" size={24} color="#FFFFFF" />
+              </Pressable>
             </View>
-            <Pressable
-              onPress={() => {
-                hapticSelection();
-                onClose();
-              }}
-              hitSlop={10}
+
+            {/* Scrollable Body (supports QR code expansion, small viewports, Web & Native) */}
+            <ScrollView
+              ref={scrollViewRef}
+              style={styles.sheetScroll}
+              contentContainerStyle={styles.sheetScrollContent}
+              showsVerticalScrollIndicator={true}
+              keyboardShouldPersistTaps="handled"
+              nestedScrollEnabled={true}
             >
-              <Ionicons name="close" size={24} color="#FFFFFF" />
-            </Pressable>
-          </View>
+              {/* Amount input */}
+              <Text style={styles.inputLabel}>Settlement Amount ({currency})</Text>
+              <View style={styles.amountInputContainer}>
+                <TextInput
+                  value={amount}
+                  onChangeText={setAmount}
+                  keyboardType="decimal-pad"
+                  placeholder="0.00"
+                  placeholderTextColor="#64748B"
+                  style={styles.amountInput}
+                />
+              </View>
+              <Text style={styles.outstandingText}>
+                Outstanding Balance: {formatCurrency(debt.amount, currency)}
+              </Text>
 
-          {/* Amount input */}
-          <Text style={styles.inputLabel}>Settlement Amount ({currency})</Text>
-          <View style={styles.amountInputContainer}>
-            <TextInput
-              value={amount}
-              onChangeText={setAmount}
-              keyboardType="decimal-pad"
-              placeholder="0.00"
-              placeholderTextColor="#64748B"
-              style={styles.amountInput}
-            />
-          </View>
-          <Text style={styles.outstandingText}>
-            Outstanding Balance: {formatCurrency(debt.amount, currency)}
-          </Text>
-
-          {/* Pay with UPI section (for INR) */}
-          {isINR && (
-            <View style={styles.upiCard}>
-              <View style={styles.upiRow}>
-                <View style={styles.upiHeaderInfo}>
-                  <Ionicons name="flash" size={18} color="#00E5FF" />
-                  <Text style={styles.upiTitle}>Instant UPI Settlement</Text>
-                </View>
-                <Pressable
-                  style={styles.qrToggle}
-                  onPress={() => {
-                    hapticSelection();
-                    setShowQr(!showQr);
+              {/* Pay with UPI section (for INR) */}
+              {isINR && (
+                <View
+                  style={styles.upiCard}
+                  onLayout={(e) => {
+                    upiCardYRef.current = e.nativeEvent.layout.y;
                   }}
                 >
-                  <Ionicons
-                    name={showQr ? 'eye-off-outline' : 'qr-code-outline'}
-                    size={16}
-                    color="#00E5FF"
-                  />
-                  <Text style={styles.qrToggleText}>{showQr ? 'Hide QR' : 'QR Code'}</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.upiInputRow}>
-                <Text style={styles.upiPrefix}>VPA:</Text>
-                <TextInput
-                  value={upiId}
-                  onChangeText={handleUpiChange}
-                  placeholder="payee@okhdfcbank or 9876543210@paytm"
-                  placeholderTextColor="#64748B"
-                  style={styles.upiInput}
-                  autoCapitalize="none"
-                />
-                {isUpiValid && (
-                  <Ionicons name="checkmark-circle" size={18} color="#10B981" />
-                )}
-              </View>
-
-              {/* Quick bank handle autocomplete chips */}
-              <View style={styles.handleChipsWrapper}>
-                <Text style={styles.handleChipsLabel}>Quick handle:</Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.handleChipsContainer}
-                >
-                  {COMMON_UPI_HANDLES.map(handle => (
+                  <View style={styles.upiRow}>
+                    <View style={styles.upiHeaderInfo}>
+                      <Ionicons name="flash" size={18} color="#00E5FF" />
+                      <Text style={styles.upiTitle}>Instant UPI Settlement</Text>
+                    </View>
                     <Pressable
-                      key={handle}
-                      style={styles.handleChip}
-                      onPress={() => handleApplyHandle(handle)}
+                      style={styles.qrToggle}
+                      onPress={() => {
+                        hapticSelection();
+                        setShowQr(!showQr);
+                      }}
                     >
-                      <Text style={styles.handleChipText}>{handle}</Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
-              </View>
-
-              <View style={styles.upiAppsSection}>
-                <Text style={styles.upiAppsTitle}>1-Tap Pay via Installed UPI App:</Text>
-                <View style={styles.upiAppsRow}>
-                  <Pressable style={styles.appPayButton} onPress={() => void handlePayDirect('gpay')}>
-                    <Ionicons name="card-outline" size={14} color="#38BDF8" />
-                    <Text style={styles.appPayText}>GPay</Text>
-                  </Pressable>
-                  <Pressable style={styles.appPayButton} onPress={() => void handlePayDirect('phonepe')}>
-                    <Ionicons name="flash-outline" size={14} color="#A855F7" />
-                    <Text style={styles.appPayText}>PhonePe</Text>
-                  </Pressable>
-                  <Pressable style={styles.appPayButton} onPress={() => void handlePayDirect('paytm')}>
-                    <Ionicons name="wallet-outline" size={14} color="#00E5FF" />
-                    <Text style={styles.appPayText}>Paytm</Text>
-                  </Pressable>
-                  <Pressable style={styles.appPayButton} onPress={() => void handlePayDirect('generic')}>
-                    <Ionicons name="open-outline" size={14} color="#CBD5E1" />
-                    <Text style={styles.appPayText}>Any App</Text>
-                  </Pressable>
-                </View>
-              </View>
-
-              <View style={styles.qrToggleRow}>
-                <Pressable
-                  style={styles.qrToggleBtn}
-                  onPress={() => setShowQr((prev) => !prev)}
-                >
-                  <Ionicons name={showQr ? 'chevron-up' : 'qr-code-outline'} size={15} color="#00E5FF" />
-                  <Text style={styles.qrToggleText}>{showQr ? 'Hide QR Code' : 'Show Scannable QR Code'}</Text>
-                </Pressable>
-                <Pressable
-                  style={styles.whatsAppBtn}
-                  onPress={handleSendReminder}
-                >
-                  <Ionicons name="logo-whatsapp" size={15} color="#25D366" />
-                  <Text style={styles.whatsAppText}>Remind</Text>
-                </Pressable>
-              </View>
-
-              {showQr && (
-                <View style={isUpiValid ? styles.qrContainer : styles.qrPlaceholderContainer}>
-                  {isUpiValid ? (
-                    <>
-                      <Image
-                        source={{ uri: useFallbackQr ? getUpiQrCodeFallbackUrl(upiUri, 240) : getUpiQrCodeUrl(upiUri, 240) }}
-                        style={styles.qrImage}
-                        resizeMode="contain"
-                        onError={() => setUseFallbackQr(true)}
+                      <Ionicons
+                        name={showQr ? 'eye-off-outline' : 'qr-code-outline'}
+                        size={16}
+                        color="#00E5FF"
                       />
-                      <View style={styles.verifiedBadge}>
-                        <Ionicons name="checkmark-circle" size={14} color="#15803D" />
-                        <Text style={styles.verifiedText}>Valid UPI QR • {upiId.trim()}</Text>
-                      </View>
-                      <Text style={styles.qrSubtext}>Scan with Google Pay, PhonePe, Paytm, or BHIM</Text>
-                    </>
-                  ) : (
-                    <View style={styles.qrPlaceholder}>
-                      <Ionicons name="qr-code-outline" size={36} color="#00E5FF" />
-                      <Text style={styles.qrPlaceholderTitle}>Enter Payee’s UPI ID</Text>
-                      <Text style={styles.qrPlaceholderText}>
-                        Type payee’s VPA above (e.g. 9876543210@paytm or name@okaxis) to generate a scannable payment QR code.
-                      </Text>
+                      <Text style={styles.qrToggleText}>{showQr ? 'Hide QR' : 'QR Code'}</Text>
+                    </Pressable>
+                  </View>
+
+                  <View style={styles.upiInputRow}>
+                    <Text style={styles.upiPrefix}>VPA:</Text>
+                    <TextInput
+                      value={upiId}
+                      onChangeText={handleUpiChange}
+                      placeholder="payee@okhdfcbank or 9876543210@paytm"
+                      placeholderTextColor="#64748B"
+                      style={styles.upiInput}
+                      autoCapitalize="none"
+                    />
+                    {isUpiValid && (
+                      <Ionicons name="checkmark-circle" size={18} color="#10B981" />
+                    )}
+                  </View>
+
+                  {/* Quick bank handle autocomplete chips */}
+                  <View style={styles.handleChipsWrapper}>
+                    <Text style={styles.handleChipsLabel}>Quick handle:</Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.handleChipsContainer}
+                    >
+                      {COMMON_UPI_HANDLES.map(handle => (
+                        <Pressable
+                          key={handle}
+                          style={styles.handleChip}
+                          onPress={() => handleApplyHandle(handle)}
+                        >
+                          <Text style={styles.handleChipText}>{handle}</Text>
+                        </Pressable>
+                      ))}
+                    </ScrollView>
+                  </View>
+
+                  <View style={styles.upiAppsSection}>
+                    <Text style={styles.upiAppsTitle}>1-Tap Pay via Installed UPI App:</Text>
+                    <View style={styles.upiAppsRow}>
+                      <Pressable style={styles.appPayButton} onPress={() => void handlePayDirect('gpay')}>
+                        <Ionicons name="card-outline" size={14} color="#38BDF8" />
+                        <Text style={styles.appPayText}>GPay</Text>
+                      </Pressable>
+                      <Pressable style={styles.appPayButton} onPress={() => void handlePayDirect('phonepe')}>
+                        <Ionicons name="flash-outline" size={14} color="#A855F7" />
+                        <Text style={styles.appPayText}>PhonePe</Text>
+                      </Pressable>
+                      <Pressable style={styles.appPayButton} onPress={() => void handlePayDirect('paytm')}>
+                        <Ionicons name="wallet-outline" size={14} color="#00E5FF" />
+                        <Text style={styles.appPayText}>Paytm</Text>
+                      </Pressable>
+                      <Pressable style={styles.appPayButton} onPress={() => void handlePayDirect('generic')}>
+                        <Ionicons name="open-outline" size={14} color="#CBD5E1" />
+                        <Text style={styles.appPayText}>Any App</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  <View style={styles.qrToggleRow}>
+                    <Pressable
+                      style={styles.qrToggleBtn}
+                      onPress={() => setShowQr((prev) => !prev)}
+                    >
+                      <Ionicons name={showQr ? 'chevron-up' : 'qr-code-outline'} size={15} color="#00E5FF" />
+                      <Text style={styles.qrToggleText}>{showQr ? 'Hide QR Code' : 'Show Scannable QR Code'}</Text>
+                    </Pressable>
+                    <Pressable
+                      style={styles.whatsAppBtn}
+                      onPress={handleSendReminder}
+                    >
+                      <Ionicons name="logo-whatsapp" size={15} color="#25D366" />
+                      <Text style={styles.whatsAppText}>Remind</Text>
+                    </Pressable>
+                  </View>
+
+                  {showQr && (
+                    <View
+                      style={isUpiValid ? styles.qrContainer : styles.qrPlaceholderContainer}
+                      onLayout={(e) => {
+                        qrLocalYRef.current = e.nativeEvent.layout.y;
+                      }}
+                    >
+                      {isUpiValid ? (
+                        <>
+                          <Image
+                            source={{ uri: useFallbackQr ? getUpiQrCodeFallbackUrl(upiUri, 240) : getUpiQrCodeUrl(upiUri, 240) }}
+                            style={styles.qrImage}
+                            resizeMode="contain"
+                            onError={() => setUseFallbackQr(true)}
+                          />
+                          <View style={styles.verifiedBadge}>
+                            <Ionicons name="checkmark-circle" size={14} color="#15803D" />
+                            <Text style={styles.verifiedText}>Valid UPI QR • {upiId.trim()}</Text>
+                          </View>
+                          <Text style={styles.qrSubtext}>Scan with Google Pay, PhonePe, Paytm, or BHIM</Text>
+                        </>
+                      ) : (
+                        <View style={styles.qrPlaceholder}>
+                          <Ionicons name="qr-code-outline" size={36} color="#00E5FF" />
+                          <Text style={styles.qrPlaceholderTitle}>Enter Payee’s UPI ID</Text>
+                          <Text style={styles.qrPlaceholderText}>
+                            Type payee’s VPA above (e.g. 9876543210@paytm or name@okaxis) to generate a scannable payment QR code.
+                          </Text>
+                        </View>
+                      )}
                     </View>
                   )}
+
+                  {upiStatus && <Text style={styles.upiStatusText}>{upiStatus}</Text>}
                 </View>
               )}
 
-              {upiStatus && <Text style={styles.upiStatusText}>{upiStatus}</Text>}
-            </View>
-          )}
+              {/* Note Input */}
+              <Text style={styles.inputLabel}>Note (Optional)</Text>
+              <TextInput
+                value={note}
+                onChangeText={setNote}
+                placeholder="UPI payment / cash"
+                placeholderTextColor="#64748B"
+                style={styles.input}
+                maxLength={200}
+              />
 
-          {/* Note Input */}
-          <Text style={styles.inputLabel}>Note (Optional)</Text>
-          <TextInput
-            value={note}
-            onChangeText={setNote}
-            placeholder="UPI payment / cash"
-            placeholderTextColor="#64748B"
-            style={styles.input}
-            maxLength={200}
-          />
+              {/* Action buttons */}
+              <Pressable
+                style={[styles.primaryButton, submitting && styles.disabledButton]}
+                onPress={handleSubmit}
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Record Settlement in App</Text>
+                )}
+              </Pressable>
 
-          {/* Action buttons */}
-          <Pressable
-            style={[styles.primaryButton, submitting && styles.disabledButton]}
-            onPress={handleSubmit}
-            disabled={submitting}
-          >
-            {submitting ? (
-              <ActivityIndicator size="small" color="#FFFFFF" />
-            ) : (
-              <Text style={styles.primaryButtonText}>Record Settlement in App</Text>
-            )}
-          </Pressable>
-
-          <Pressable
-            style={styles.cancelButton}
-            onPress={() => {
-              hapticSelection();
-              onClose();
-            }}
-          >
-            <Text style={styles.cancelButtonText}>Cancel</Text>
-          </Pressable>
-        </View>
+              <Pressable
+                style={styles.cancelButton}
+                onPress={() => {
+                  hapticSelection();
+                  onClose();
+                }}
+              >
+                <Text style={styles.cancelButtonText}>Cancel</Text>
+              </Pressable>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
       </View>
     </Modal>
   );
@@ -432,20 +485,47 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0, 0, 0, 0.75)',
     justifyContent: 'flex-end',
   },
+  keyboardWrapper: {
+    width: '100%',
+    flexShrink: 1,
+    justifyContent: 'flex-end',
+  },
   settleSheet: {
     backgroundColor: '#0B101E',
-    padding: 22,
+    paddingTop: 10,
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     borderTopWidth: 1,
     borderTopColor: 'rgba(0, 229, 255, 0.3)',
-    maxHeight: '92%',
+    overflow: 'hidden',
+    width: '100%',
+  },
+  dragHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#334155',
+    alignSelf: 'center',
+    marginBottom: 10,
+    flexShrink: 0,
   },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
-    marginBottom: 16,
+    paddingHorizontal: 22,
+    paddingBottom: 12,
+    flexShrink: 0,
+  },
+  sheetScroll: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
+    width: '100%',
+  },
+  sheetScrollContent: {
+    paddingHorizontal: 22,
+    paddingBottom: 28,
   },
   modalTitle: {
     color: '#FFFFFF',
