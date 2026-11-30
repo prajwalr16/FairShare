@@ -364,3 +364,82 @@ def test_family_conflicts_permissions_placeholder_claim_and_cleanup(client, seed
     # Disband family -> 204
     assert client.delete(f"/api/v1/groups/{gid}/families/{f1_id}").status_code == 204
     assert client.get(f"/api/v1/groups/{gid}/families").json() == []
+
+
+def test_other_members_emails_redacted_outside_profile(client, seed_users):
+    gid = _create_group(client, "Privacy Group")
+
+    # Add USER_B whose full_name is None (so any email fallback would leak secret@example.com!)
+    with TestingSessionLocal() as session:
+        user_b = session.get(User, USER_B)
+        user_b.full_name = None
+        user_b.email = "secret_b@example.com"
+        session.add(
+            GroupMember(
+                group_id=UUID(gid),
+                user_id=USER_B,
+                email="secret_b@example.com",
+                role="member",
+                status="active",
+            )
+        )
+        # Also add an email-tagged unclaimed placeholder
+        session.add(
+            GroupMember(
+                group_id=UUID(gid),
+                user_id=None,
+                email="invited_guest@example.com",
+                role="member",
+                status="active",
+                is_placeholder=True,
+                display_name="Guest",
+            )
+        )
+        session.commit()
+
+    # Create a family containing USER_A and USER_B, plus an expense so debts & balances serialize both
+    client.post(
+        f"/api/v1/groups/{gid}/families",
+        json={"name": "Host Fam", "member_user_ids": [str(USER_A), str(USER_B)], "head_user_id": str(USER_A)},
+    )
+    _create_expense(
+        client,
+        gid,
+        "Snacks",
+        "100.00",
+        USER_A,
+        "Equal",
+        [(USER_A, "50.00"), (USER_B, "50.00")],
+    )
+
+    # Profile endpoint MUST still include caller's own email
+    me = client.get("/api/v1/users/me")
+    if me.status_code == 404:
+        me = client.get("/api/v1/me")
+    assert me.status_code == 200
+    assert me.json()["email"] == "a@example.com"
+
+    # Members endpoint MUST redact other users' emails
+    members = client.get(f"/api/v1/groups/{gid}/members").json()
+    m_a = next(m for m in members if m["user_id"] == str(USER_A))
+    m_b = next(m for m in members if m["user_id"] == str(USER_B))
+    assert m_a["email"] == "a@example.com"
+    assert m_b["email"] is None
+
+    # Financial / balances / families endpoints MUST redact USER_B email AND never use email as name fallback
+    fin = client.get(f"/api/v1/groups/{gid}/financial").json()
+    b_bal = next(b for b in fin["balances"] if b["user_id"] == str(USER_B))
+    assert b_bal["email"] is None
+    assert fin["simplified"][0]["from_name"] == "Member"
+    assert "secret_b@example.com" not in str(fin)
+
+    # Unclaimed endpoint MUST NOT expose invited_guest@example.com to USER_A,
+    # while returning it only when the matching invited user fetches it.
+    unclaimed_as_a = client.get(f"/api/v1/groups/{gid}/members/unclaimed").json()
+    assert unclaimed_as_a[0]["email"] is None
+
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+        id=USER_C, email="invited_guest@example.com", full_name="Guest"
+    )
+    unclaimed_as_invited = client.get(f"/api/v1/groups/{gid}/members/unclaimed").json()
+    assert unclaimed_as_invited[0]["email"] == "invited_guest@example.com"

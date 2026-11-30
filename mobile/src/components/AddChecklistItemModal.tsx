@@ -92,7 +92,7 @@ export default function AddChecklistItemModal({
     }
   };
 
-  const displayName = (m: GroupMember) => m.full_name?.trim() || m.email || 'Member';
+  const displayName = (m: GroupMember) => m.display_name?.trim() || m.full_name?.trim() || 'Member';
 
   return (
     <Modal visible={visible} animationType="slide" transparent={true} onRequestClose={onClose}>

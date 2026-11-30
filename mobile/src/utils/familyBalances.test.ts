@@ -2,8 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  buildFamilyColorMap,
   calculateFamilySettlePreview,
   formatFamilyBreakdownSummary,
+  getFamilyColorTheme,
+  getMemberPublicName,
   groupActivitySettlements,
   resolveDefaultFamilyPayer,
 } from './familyBalances.ts';
@@ -142,5 +145,30 @@ describe('familyBalances Utility Unit Tests', () => {
     assert.equal(grouped[0].legs.length, 2);
     assert.equal(grouped[1].isBatch, false);
     assert.equal(grouped[1].totalAmount, 25);
+  });
+
+  it('assigns 10+ completely distinct colors to 5-12 families so groups are never visually confused', () => {
+    const fams = Array.from({ length: 12 }, (_, idx) => ({ id: `fam-${idx + 1}` }));
+    const colorMap = buildFamilyColorMap(fams);
+    assert.equal(colorMap.size, 12);
+
+    const uniqueAccents = new Set(Array.from(colorMap.values()).map((c) => c.accent));
+    assert.equal(uniqueAccents.size, 12);
+
+    const bySeedA = getFamilyColorTheme('family-alpha');
+    const bySeedB = getFamilyColorTheme('family-alpha');
+    assert.equal(bySeedA.accent, bySeedB.accent);
+  });
+
+  it('resolves public display name without ever leaking email IDs', () => {
+    assert.equal(
+      getMemberPublicName({ display_name: 'Dad', full_name: 'Real Dad' }),
+      'Dad',
+    );
+    assert.equal(
+      getMemberPublicName({ display_name: null, full_name: 'Alice' }),
+      'Alice',
+    );
+    assert.equal(getMemberPublicName({ display_name: null, full_name: null }), 'Member');
   });
 });

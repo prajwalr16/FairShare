@@ -235,3 +235,59 @@ export function groupActivitySettlements<T extends SettlementItemLike>(
   );
   return output;
 }
+
+export interface FamilyColorTheme {
+  accent: string;
+  text: string;
+  bg: string;
+  border: string;
+}
+
+export const FAMILY_COLOR_PALETTE: readonly FamilyColorTheme[] = [
+  { accent: '#00E5FF', text: '#67E8F9', bg: 'rgba(0, 229, 255, 0.14)', border: 'rgba(0, 229, 255, 0.45)' },
+  { accent: '#A855F7', text: '#D8B4FE', bg: 'rgba(168, 85, 247, 0.15)', border: 'rgba(168, 85, 247, 0.48)' },
+  { accent: '#10B981', text: '#6EE7B7', bg: 'rgba(16, 185, 129, 0.14)', border: 'rgba(16, 185, 129, 0.45)' },
+  { accent: '#F59E0B', text: '#FCD34D', bg: 'rgba(245, 158, 11, 0.14)', border: 'rgba(245, 158, 11, 0.45)' },
+  { accent: '#FB7185', text: '#FDA4AF', bg: 'rgba(251, 113, 133, 0.14)', border: 'rgba(251, 113, 133, 0.45)' },
+  { accent: '#38BDF8', text: '#7DD3FC', bg: 'rgba(56, 189, 248, 0.14)', border: 'rgba(56, 189, 248, 0.45)' },
+  { accent: '#84CC16', text: '#BEF264', bg: 'rgba(132, 204, 22, 0.14)', border: 'rgba(132, 204, 22, 0.45)' },
+  { accent: '#F97316', text: '#FDBA74', bg: 'rgba(249, 115, 22, 0.14)', border: 'rgba(249, 115, 22, 0.45)' },
+  { accent: '#EC4899', text: '#F9A8D4', bg: 'rgba(236, 72, 153, 0.14)', border: 'rgba(236, 72, 153, 0.45)' },
+  { accent: '#818CF8', text: '#C7D2FE', bg: 'rgba(129, 140, 248, 0.15)', border: 'rgba(129, 140, 248, 0.48)' },
+  { accent: '#2DD4BF', text: '#99F6E4', bg: 'rgba(45, 212, 191, 0.14)', border: 'rgba(45, 212, 191, 0.45)' },
+  { accent: '#FACC15', text: '#FEF08A', bg: 'rgba(250, 204, 21, 0.14)', border: 'rgba(250, 204, 21, 0.45)' },
+];
+
+/**
+ * Returns a distinct, dark-UI-safe color theme for each family (unique up to 12 families by index).
+ */
+export function getFamilyColorTheme(indexOrSeed?: number | string | null): FamilyColorTheme {
+  const len = FAMILY_COLOR_PALETTE.length;
+  if (typeof indexOrSeed === 'number' && Number.isFinite(indexOrSeed) && indexOrSeed >= 0) {
+    return FAMILY_COLOR_PALETTE[Math.floor(indexOrSeed) % len];
+  }
+  const seed = String(indexOrSeed || '');
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0;
+  }
+  return FAMILY_COLOR_PALETTE[Math.abs(hash) % len];
+}
+
+export function buildFamilyColorMap(families: Array<{ id: string }>): Map<string, FamilyColorTheme> {
+  const map = new Map<string, FamilyColorTheme>();
+  families.forEach((fam, idx) => {
+    map.set(fam.id, getFamilyColorTheme(idx));
+  });
+  return map;
+}
+
+/**
+ * Resolves a member's public display label without ever falling back to their email address.
+ */
+export function getMemberPublicName(
+  member?: { display_name?: string | null; full_name?: string | null } | null,
+  fallback = 'Member',
+): string {
+  return member?.display_name?.trim() || member?.full_name?.trim() || fallback;
+}

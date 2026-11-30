@@ -127,7 +127,7 @@ export default function PaidByPickerModal({
               if (!member.user_id) return null;
               const isMe = currentUserId && member.user_id === currentUserId;
               const isSelected = selectedMemberId === member.user_id;
-              const displayName = member.full_name?.trim() || member.email?.trim() || 'Member';
+              const displayName = member.display_name?.trim() || member.full_name?.trim() || 'Member';
               const initial = displayName.charAt(0).toUpperCase();
 
               return (
@@ -147,11 +147,6 @@ export default function PaidByPickerModal({
                     <Text style={[styles.memberName, isSelected && styles.nameSelected]}>
                       {displayName} {isMe ? '(You)' : ''}
                     </Text>
-                    {member.email ? (
-                      <Text style={styles.memberEmail} numberOfLines={1}>
-                        {member.email}
-                      </Text>
-                    ) : null}
                   </View>
                   {isSelected && (
                     <Ionicons name="checkmark-circle" size={20} color="#00E5FF" />

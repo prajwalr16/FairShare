@@ -113,7 +113,7 @@ def _load_members(session: Session, group_id: UUID):
 def _user_name(info: tuple[str | None, str | None] | None) -> str:
     if not info:
         return "Member"
-    return info[0] or info[1] or "Member"
+    return info[0] or "Member"
 
 
 def simplify_balances(balances: list[dict]) -> list[dict]:
@@ -125,7 +125,7 @@ def simplify_balances(balances: list[dict]) -> list[dict]:
         {"user_id": balance["user_id"], "amount": money(max(-balance["net_balance"], 0))}
         for balance in balances if balance["net_balance"] < -EPSILON
     ]
-    names = {balance["user_id"]: balance["full_name"] or balance["email"] or "Member" for balance in balances}
+    names = {balance["user_id"]: balance["full_name"] or "Member" for balance in balances}
     creditors.sort(key=lambda item: item["amount"], reverse=True)
     debtors.sort(key=lambda item: item["amount"], reverse=True)
     result: list[dict] = []
@@ -232,13 +232,13 @@ def _balances_from_totals(financial_totals, member_rows=None, current_user_id: U
         balances.append({
             "user_id": user_id,
             "full_name": full_name,
-            "email": email,
+            "email": email if (current_user_id and user_id == current_user_id) else None,
             "role": role,
             "total_paid": money(paid),
             "total_owed": money(owed),
             "net_balance": money(paid - owed + sent - received),
         })
-    balances.sort(key=lambda item: (0 if current_user_id and item["user_id"] == current_user_id else 1, (item["full_name"] or item["email"] or "").lower()))
+    balances.sort(key=lambda item: (0 if current_user_id and item["user_id"] == current_user_id else 1, (item["full_name"] or "").lower()))
     return balances
 
 
@@ -272,7 +272,7 @@ def compute_family_financials(
             paid_v = money(b["total_paid"]) if b else Decimal("0.00")
             owed_v = money(b["total_owed"]) if b else Decimal("0.00")
             net_v = money(b["net_balance"]) if b else Decimal("0.00")
-            display = fm.get("full_name") or (b["full_name"] if b else None) or fm.get("email") or "Member"
+            display = fm.get("full_name") or (b["full_name"] if b else None) or "Member"
             total_paid = money(total_paid + paid_v)
             total_owed = money(total_owed + owed_v)
             net_balance = money(net_balance + net_v)
@@ -309,7 +309,7 @@ def compute_family_financials(
             continue
         ent_id = f"user:{uid}"
         user_to_entity[uid] = ent_id
-        name = b["full_name"] or b["email"] or "Member"
+        name = b["full_name"] or "Member"
         entities[ent_id] = {
             "entity_id": ent_id,
             "is_family": False,
@@ -552,7 +552,7 @@ def compute_financial_snapshot(session: Session, group_id: UUID, current_user_id
         })
     direct.sort(key=lambda item: item["amount"], reverse=True)
 
-    families = list_group_families(session, group_id, check_access=False)
+    families = list_group_families(session, group_id, user_id=current_user_id, check_access=False)
     family_balances, family_direct, family_simplified = compute_family_financials(
         balances, pair_deltas, families, current_user_id=current_user_id
     )

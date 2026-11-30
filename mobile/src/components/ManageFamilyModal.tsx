@@ -15,6 +15,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { GroupMember } from '../services/memberService';
 import { FamilyMutationPayload, GroupFamily } from '../services/familyService';
+import { buildFamilyColorMap } from '../utils/familyBalances';
 import { hapticSelection, hapticSuccess, hapticWarning } from '../utils/haptics';
 
 interface ManageFamilyModalProps {
@@ -30,7 +31,7 @@ interface ManageFamilyModalProps {
 }
 
 function getMemberName(m: GroupMember): string {
-  return m.display_name?.trim() || m.full_name?.trim() || m.email?.trim() || 'Member';
+  return m.display_name?.trim() || m.full_name?.trim() || 'Member';
 }
 
 export function ManageFamilyModal({
@@ -71,6 +72,8 @@ export function ManageFamilyModal({
     }
     return map;
   }, [families]);
+
+  const familyColorMap = useMemo(() => buildFamilyColorMap(families), [families]);
 
   useEffect(() => {
     if (!visible) return;
@@ -284,47 +287,65 @@ export function ManageFamilyModal({
                       </Text>
                     </View>
                   ) : (
-                    families.map((fam) => (
-                      <View key={fam.id} style={styles.familyCard}>
-                        <View style={styles.familyCardTop}>
-                          <View style={styles.familyIcon}>
-                            <Ionicons name="home" size={16} color="#00E5FF" />
-                          </View>
-                          <View style={styles.flexOne}>
-                            <Text style={styles.familyName}>{fam.name}</Text>
-                            <Text style={styles.familyMeta}>
-                              {fam.members.length} member{fam.members.length === 1 ? '' : 's'}
-                              {fam.head_name ? ` • Head: ${fam.head_name}` : ''}
-                            </Text>
-                          </View>
-                          {canWrite && (
-                            <View style={styles.familyActions}>
-                              <Pressable style={styles.iconActionBtn} onPress={() => startEdit(fam)}>
-                                <Ionicons name="pencil" size={14} color="#00E5FF" />
-                              </Pressable>
-                              <Pressable
-                                style={[styles.iconActionBtn, styles.iconDeleteBtn]}
-                                onPress={() => setDeletingFamily(fam)}
-                              >
-                                <Ionicons name="trash-outline" size={14} color="#FF4B72" />
-                              </Pressable>
-                            </View>
-                          )}
-                        </View>
-
-                        <View style={styles.memberPillsWrap}>
-                          {fam.members.map((m) => (
+                    families.map((fam) => {
+                      const famColor = familyColorMap.get(fam.id);
+                      return (
+                        <View
+                          key={fam.id}
+                          style={[
+                            styles.familyCard,
+                            famColor ? { borderColor: famColor.border } : null,
+                          ]}
+                        >
+                          <View style={styles.familyCardTop}>
                             <View
-                              key={m.user_id}
-                              style={[styles.memberChip, m.is_head && styles.memberChipHead]}
+                              style={[
+                                styles.familyIcon,
+                                famColor ? { backgroundColor: famColor.bg } : null,
+                              ]}
                             >
-                              {m.is_head && <Ionicons name="star" size={10} color="#F59E0B" />}
-                              <Text style={styles.memberChipText}>{m.full_name || 'Member'}</Text>
+                              <Ionicons
+                                name="home"
+                                size={16}
+                                color={famColor?.accent || '#00E5FF'}
+                              />
                             </View>
-                          ))}
+                            <View style={styles.flexOne}>
+                              <Text style={styles.familyName}>{fam.name}</Text>
+                              <Text style={styles.familyMeta}>
+                                {fam.members.length} member{fam.members.length === 1 ? '' : 's'}
+                                {fam.head_name ? ` • Head: ${fam.head_name}` : ''}
+                              </Text>
+                            </View>
+                            {canWrite && (
+                              <View style={styles.familyActions}>
+                                <Pressable style={styles.iconActionBtn} onPress={() => startEdit(fam)}>
+                                  <Ionicons name="pencil" size={14} color="#00E5FF" />
+                                </Pressable>
+                                <Pressable
+                                  style={[styles.iconActionBtn, styles.iconDeleteBtn]}
+                                  onPress={() => setDeletingFamily(fam)}
+                                >
+                                  <Ionicons name="trash-outline" size={14} color="#FF4B72" />
+                                </Pressable>
+                              </View>
+                            )}
+                          </View>
+
+                          <View style={styles.memberPillsWrap}>
+                            {fam.members.map((m) => (
+                              <View
+                                key={m.user_id}
+                                style={[styles.memberChip, m.is_head && styles.memberChipHead]}
+                              >
+                                {m.is_head && <Ionicons name="star" size={10} color="#F59E0B" />}
+                                <Text style={styles.memberChipText}>{m.full_name || 'Member'}</Text>
+                              </View>
+                            ))}
+                          </View>
                         </View>
-                      </View>
-                    ))
+                      );
+                    })
                   )}
 
                   {canWrite && (
@@ -409,12 +430,15 @@ export function ManageFamilyModal({
                               ) : null}
                             </View>
                             {blockedByOther && ownerFamily ? (
-                              <Text style={styles.assignedElsewhereText}>
+                              <Text
+                                style={[
+                                  styles.assignedElsewhereText,
+                                  familyColorMap.get(ownerFamily.id)
+                                    ? { color: familyColorMap.get(ownerFamily.id)!.text }
+                                    : null,
+                                ]}
+                              >
                                 Already in {ownerFamily.name}
-                              </Text>
-                            ) : member.email && !member.email.endsWith('@fairshare.local') ? (
-                              <Text style={styles.memberEmailText} numberOfLines={1}>
-                                {member.email}
                               </Text>
                             ) : null}
                           </View>

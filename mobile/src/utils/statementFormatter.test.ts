@@ -310,4 +310,22 @@ describe('statementFormatter Utility Unit Tests', () => {
     assert.ok(csv.includes('All settled up'));
     assert.ok(pdf.includes('All settled up'));
   });
+
+  it('never leaks member email IDs in exported statements when display name is missing', () => {
+    const data: StatementData = {
+      group: { name: 'Privacy Export', currency: 'INR' },
+      members: [{ user_id: 'u1', full_name: null, email: 'hidden_user@example.com' }],
+      balances: [{ user_id: 'u1', full_name: null, email: 'hidden_user@example.com', total_paid: 100, total_owed: 50, net_balance: 50 }],
+      expenses: [{ id: 'e1', title: 'Cab', amount: 100, paid_by: 'u1', category: 'Transport' }],
+      settlements: [],
+    };
+    const csv = generateGroupCsv(data);
+    const excel = generateGroupExcelHtml(data);
+    const pdf = generateGroupPrintableHtml(data);
+    const text = generateGroupTextReport(data);
+
+    for (const output of [csv, excel, pdf, text]) {
+      assert.ok(!output.includes('hidden_user@example.com'));
+    }
+  });
 });

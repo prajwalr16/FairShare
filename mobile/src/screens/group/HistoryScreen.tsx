@@ -98,7 +98,7 @@ export default function HistoryScreen() {
       if (member.user_id) {
         map.set(
           member.user_id,
-          member.full_name?.trim() || member.email || 'Member',
+          member.display_name?.trim() || member.full_name?.trim() || 'Member',
         );
       }
     });

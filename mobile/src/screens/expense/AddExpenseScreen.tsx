@@ -24,6 +24,7 @@ import {
   GroupMember,
 } from '../../services/memberService';
 import { getGroupFamilies, GroupFamily } from '../../services/familyService';
+import { getFamilyColorTheme } from '../../utils/familyBalances';
 import { createExpense } from '../../services/expenseService';
 import { getCurrentUser } from '../../services/authService';
 import { getGroupSettings } from '../../services/groupService';
@@ -270,7 +271,7 @@ export default function AddExpenseScreen() {
     if (!payer) {
       return currentUserId ? 'You' : 'Select member';
     }
-    return payer.full_name?.trim() || payer.email || 'Member';
+    return payer.display_name?.trim() || payer.full_name?.trim() || 'Member';
   }, [currentUserId, isMultiPayer, payer, payerContributions]);
 
   const effectiveInputs = useMemo(() => {
@@ -578,7 +579,7 @@ export default function AddExpenseScreen() {
   };
 
   const displayName = (member: GroupMember) =>
-    member.full_name?.trim() || member.email || 'Member';
+    member.display_name?.trim() || member.full_name?.trim() || 'Member';
 
   const renderValueEditor = (member: GroupMember) => {
     const userId = member.user_id as string;
@@ -952,27 +953,35 @@ export default function AddExpenseScreen() {
                       All ({members.length})
                     </Text>
                   </Pressable>
-                  {families.map((fam) => {
+                  {families.map((fam, famIdx) => {
                     const activeFamIds = fam.members.map((m) => m.user_id).filter((id) =>
                       members.some((mem) => mem.user_id === id),
                     );
                     const allFamSelected =
                       activeFamIds.length > 0 && activeFamIds.every((id) => selectedIds.includes(id));
+                    const famColor = getFamilyColorTheme(famIdx);
                     return (
                       <Pressable
                         key={fam.id}
-                        style={[styles.familyQuickChip, allFamSelected && styles.familyQuickChipFamilyActive]}
+                        style={[
+                          styles.familyQuickChip,
+                          { borderColor: famColor.border },
+                          allFamSelected && {
+                            backgroundColor: famColor.bg,
+                            borderColor: famColor.accent,
+                          },
+                        ]}
                         onPress={() => toggleFamilySelection(fam)}
                       >
                         <Ionicons
                           name="home"
                           size={12}
-                          color={allFamSelected ? '#FFFFFF' : '#C084FC'}
+                          color={allFamSelected ? '#FFFFFF' : famColor.accent}
                         />
                         <Text
                           style={[
                             styles.familyQuickChipText,
-                            allFamSelected && styles.familyQuickChipFamilyTextActive,
+                            { color: allFamSelected ? '#FFFFFF' : famColor.text },
                           ]}
                         >
                           {fam.name} ({activeFamIds.length})
@@ -1031,13 +1040,9 @@ export default function AddExpenseScreen() {
                             <Text style={styles.memberName} numberOfLines={1}>
                               {displayName(member)}
                             </Text>
-                            <Text style={styles.memberMeta}>
-                              {isCurrentUser
-                                ? 'You'
-                                : member.role === 'owner'
-                                  ? 'Owner'
-                                  : 'Member'}
-                            </Text>
+                            {isCurrentUser ? (
+                              <Text style={styles.memberMeta}>You</Text>
+                            ) : null}
                           </View>
 
                           <View
@@ -1229,7 +1234,9 @@ export default function AddExpenseScreen() {
                       </View>
                       <View style={styles.memberInfo}>
                         <Text style={styles.memberName} numberOfLines={1}>{displayName(member)}</Text>
-                        <Text style={styles.memberMeta}>{userId === currentUserId ? 'You' : member.role === 'owner' ? 'Owner' : 'Member'}</Text>
+                        {userId === currentUserId ? (
+                          <Text style={styles.memberMeta}>You</Text>
+                        ) : null}
                       </View>
                       <View style={styles.multiPayerInputWrap}>
                         <Text style={styles.currencyPrefix}>{currency}</Text>
@@ -1318,13 +1325,9 @@ export default function AddExpenseScreen() {
                         <Text style={styles.memberName} numberOfLines={1}>
                           {displayName(member)}
                         </Text>
-                        <Text style={styles.memberMeta}>
-                          {userId === currentUserId
-                            ? 'You'
-                            : member.role === 'owner'
-                              ? 'Owner'
-                              : 'Member'}
-                        </Text>
+                        {userId === currentUserId ? (
+                          <Text style={styles.memberMeta}>You</Text>
+                        ) : null}
                       </View>
                       {selected ? (
                         <View style={styles.payerCheck}>

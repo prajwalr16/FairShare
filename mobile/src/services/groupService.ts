@@ -43,8 +43,9 @@ export type GroupMemberRole = {
   id: string;
   group_id: string;
   user_id: string | null;
-  email: string;
+  email?: string | null;
   full_name?: string | null;
+  display_name?: string | null;
   role: GroupRole;
   status: 'pending' | 'active' | string;
   created_at?: string | null;

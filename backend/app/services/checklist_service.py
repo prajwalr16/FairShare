@@ -90,7 +90,7 @@ def get_group_checklists(
         packed = bool(item.is_packed_group)
         if packed:
             group_packed_count += 1
-        assigned_label = full_name or email or None
+        assigned_label = full_name or ("Member" if item.assigned_to else None)
         group_items.append(
             ChecklistItemOut(
                 id=item.id,

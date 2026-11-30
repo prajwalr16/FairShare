@@ -6,7 +6,7 @@ export type GroupMember = {
   id: string;
   group_id: string;
   user_id: string | null;
-  email: string;
+  email?: string | null;
   role: 'owner' | 'admin' | 'member' | 'viewer' | string;
   status: 'pending' | 'active' | string;
   full_name?: string | null;

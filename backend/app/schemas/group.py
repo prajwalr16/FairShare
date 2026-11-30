@@ -80,7 +80,7 @@ class MemberResponse(APIModel):
     id: UUID
     group_id: UUID
     user_id: UUID | None
-    email: str
+    email: str | None = None
     full_name: str | None
     role: str
     status: str

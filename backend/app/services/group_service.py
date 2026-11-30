@@ -239,12 +239,12 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
                 jsonb_build_object(
                     'user_id', b.user_id,
                     'full_name', b.full_name,
-                    'email', b.email,
+                    'email', CASE WHEN b.user_id = CAST(:user_id AS uuid) THEN b.email ELSE NULL END,
                     'role', CASE WHEN b.user_id = g.owner_id THEN 'owner' ELSE 'member' END,
                     'total_paid', b.total_paid,
                     'total_owed', b.total_owed,
                     'net_balance', b.net_balance
-                ) ORDER BY CASE WHEN b.user_id = CAST(:user_id AS uuid) THEN 0 ELSE 1 END, lower(COALESCE(b.full_name, b.email, ''))
+                ) ORDER BY CASE WHEN b.user_id = CAST(:user_id AS uuid) THEN 0 ELSE 1 END, lower(COALESCE(b.full_name, ''))
             ), '[]'::jsonb) AS data
             FROM balances b
             CROSS JOIN public.groups g
@@ -261,14 +261,14 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
                     'note', s.note,
                     'settlement_batch_id', s.settlement_batch_id,
                     'paid_by_user_id', s.paid_by_user_id,
-                    'paid_by_name', COALESCE(up.full_name, up.email),
+                    'paid_by_name', up.full_name,
                     'family_from_name', s.family_from_name,
                     'family_to_name', s.family_to_name,
                     'created_by', s.created_by,
                     'created_at', s.created_at,
                     'updated_at', s.updated_at,
-                    'from_name', COALESCE(uf.full_name, uf.email, 'Member'),
-                    'to_name', COALESCE(ut.full_name, ut.email, 'Member')
+                    'from_name', COALESCE(uf.full_name, 'Member'),
+                    'to_name', COALESCE(ut.full_name, 'Member')
                 ) ORDER BY s.created_at DESC
             ), '[]'::jsonb) AS data
             FROM (
@@ -316,7 +316,7 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
         balances.append({
             "user_id": str(item["user_id"]),
             "full_name": item.get("full_name"),
-            "email": item.get("email"),
+            "email": item.get("email") if str(item.get("user_id")) == str(user_id) else None,
             "role": item.get("role") or "member",
             "total_paid": money(Decimal(str(item.get("total_paid") or 0))),
             "total_owed": money(Decimal(str(item.get("total_owed") or 0))),
@@ -396,7 +396,8 @@ def list_members(session: Session, group_id: UUID, user_id: UUID) -> list[dict]:
             raise HTTPException(status_code=404, detail="Group not found.")
         raise HTTPException(status_code=403, detail="You are not an active member of this group.")
     response = [{
-        "id": member.id, "group_id": member.group_id, "user_id": member.user_id, "email": member.email,
+        "id": member.id, "group_id": member.group_id, "user_id": member.user_id,
+        "email": member.email if member.user_id == user_id else None,
         "full_name": member.display_name or (user.full_name if user else None),
         "role": member.role, "status": member.status, "created_at": member.created_at,
         "is_placeholder": member.is_placeholder, "display_name": member.display_name,
@@ -415,7 +416,7 @@ def update_role(session: Session, group_id: UUID, target_user_id: UUID, role: st
     if member is None: raise HTTPException(status_code=404, detail="The target user is not an active group member.")
     member.role = normalized; session.commit()
     user = session.get(User, member.user_id)
-    return {"id": member.id,"group_id": member.group_id,"user_id": member.user_id,"email": member.email,"full_name": user.full_name if user else None,"role": member.role,"status": member.status,"created_at": member.created_at}
+    return {"id": member.id,"group_id": member.group_id,"user_id": member.user_id,"email": member.email if member.user_id == user_id else None,"full_name": member.display_name or (user.full_name if user else None),"role": member.role,"status": member.status,"created_at": member.created_at}
 
 
 def remove_member(session: Session, group_id: UUID, member_id: UUID, user_id: UUID) -> None:
