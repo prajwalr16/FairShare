@@ -16,6 +16,12 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { GroupDebt as Debt } from '../services/groupService';
+import type { FamilyDebt } from '../services/familyService';
+import {
+  calculateFamilySettlePreview,
+  formatFamilyBreakdownSummary,
+  resolveDefaultFamilyPayer,
+} from '../utils/familyBalances';
 import { formatCurrency } from '../utils/currency';
 import {
   buildUpiUri,
@@ -34,9 +40,13 @@ interface SettleUpModalProps {
   visible: boolean;
   onClose: () => void;
   debt: Debt | null;
+  familyDebt?: FamilyDebt | null;
+  familyHeadUserId?: string | null;
+  currentUserId?: string | null;
   currency: string;
   submitting: boolean;
   onSubmit: (amount: number, note: string) => Promise<void>;
+  onSubmitFamily?: (payload: { payerUserId: string; amount: number; note: string }) => Promise<void>;
   groupName?: string;
 }
 
@@ -44,9 +54,13 @@ export function SettleUpModal({
   visible,
   onClose,
   debt,
+  familyDebt = null,
+  familyHeadUserId = null,
+  currentUserId = null,
   currency,
   submitting,
   onSubmit,
+  onSubmitFamily,
   groupName,
 }: SettleUpModalProps) {
   const { height: windowHeight } = useWindowDimensions();
@@ -58,12 +72,14 @@ export function SettleUpModal({
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [upiId, setUpiId] = useState('');
+  const [selectedPayerId, setSelectedPayerId] = useState('');
   const [showQr, setShowQr] = useState(false);
   const [useFallbackQr, setUseFallbackQr] = useState(false);
   const [upiStatus, setUpiStatus] = useState<string | null>(null);
 
-  const payeeKey = debt
-    ? (debt.to_user_id || debt.to_name.toLowerCase().replace(/\s+/g, ''))
+  const activeTarget = familyDebt || debt;
+  const payeeKey = activeTarget
+    ? (activeTarget.to_user_id || activeTarget.to_name.toLowerCase().replace(/\s+/g, ''))
     : '';
 
   useEffect(() => {
@@ -76,15 +92,28 @@ export function SettleUpModal({
   }, [showQr]);
 
   useEffect(() => {
-    if (debt) {
-      setAmount(Number(debt.amount).toFixed(2));
-      setNote('UPI settlement');
+    const target = familyDebt || debt;
+    if (target) {
+      setAmount(Number(target.amount).toFixed(2));
+      setNote(familyDebt ? `${familyDebt.from_name} settlement` : 'UPI settlement');
       setShowQr(false);
       setUseFallbackQr(false);
       setUpiStatus(null);
 
+      if (familyDebt) {
+        setSelectedPayerId(
+          resolveDefaultFamilyPayer(
+            familyDebt.from_members,
+            familyHeadUserId,
+            currentUserId,
+          ),
+        );
+      } else {
+        setSelectedPayerId(debt?.from_user_id || '');
+      }
+
       // Restore previously saved real UPI ID for this payee if available
-      const key = debt.to_user_id || debt.to_name.toLowerCase().replace(/\s+/g, '');
+      const key = target.to_user_id || target.to_name.toLowerCase().replace(/\s+/g, '');
       void AsyncStorage.getItem(`fairshare:upi_vpa:${key}`).then(saved => {
         if (saved && isValidUpiId(saved)) {
           setUpiId(saved);
@@ -96,13 +125,24 @@ export function SettleUpModal({
       setAmount('');
       setNote('');
       setUpiId('');
+      setSelectedPayerId('');
     }
-  }, [debt]);
+  }, [debt, familyDebt, familyHeadUserId, currentUserId]);
 
-  if (!debt) return null;
+  if (!activeTarget) return null;
 
   const numAmount = Number(amount.replace(/,/g, '').trim()) || 0;
-  const payeeName = debt.to_name || (debt as any).to_user_name || 'Member';
+  const payeeName = activeTarget.to_name || (activeTarget as any).to_user_name || 'Member';
+  const isFamilyMode = Boolean(familyDebt);
+  const familyPreviewMembers = familyDebt
+    ? calculateFamilySettlePreview(numAmount, familyDebt.from_members)
+    : [];
+  const breakdownSummary = familyDebt
+    ? formatFamilyBreakdownSummary(
+        familyPreviewMembers.map((m) => ({ ...m, contribution_amount: m.previewAmount })),
+        currency,
+      )
+    : '';
   const isINR = (currency || 'INR').toUpperCase() === 'INR';
   const isUpiValid = isValidUpiId(upiId);
 
@@ -123,7 +163,7 @@ export function SettleUpModal({
 
   const handleApplyHandle = (suffix: string) => {
     const raw = upiId.trim();
-    const prefix = raw.includes('@') ? raw.split('@')[0] : (raw || debt.to_name.toLowerCase().replace(/\s+/g, ''));
+    const prefix = raw.includes('@') ? raw.split('@')[0] : (raw || activeTarget.to_name.toLowerCase().replace(/\s+/g, ''));
     const complete = `${prefix.trim()}${suffix}`;
     setUpiId(complete);
     setUseFallbackQr(false);
@@ -209,6 +249,7 @@ export function SettleUpModal({
       currency,
       groupName,
       payeeUpiId: isUpiValid ? upiId.trim() : undefined,
+      breakdownText: breakdownSummary || undefined,
     });
     if (sent) {
       setUpiStatus('WhatsApp opened with payment reminder.');
@@ -221,13 +262,18 @@ export function SettleUpModal({
       setUpiStatus('Please enter a valid settlement amount.');
       return;
     }
-    if (numAmount - Number(debt.amount) > 0.005) {
+    if (numAmount - Number(activeTarget.amount) > 0.005) {
       await hapticWarning();
-      setUpiStatus(`Amount cannot exceed the outstanding balance (${formatCurrency(debt.amount, currency)}).`);
+      setUpiStatus(`Amount cannot exceed the outstanding balance (${formatCurrency(activeTarget.amount, currency)}).`);
       return;
     }
     try {
-      await onSubmit(numAmount, note);
+      if (isFamilyMode && familyDebt && onSubmitFamily) {
+        const payer = selectedPayerId || familyDebt.from_user_id;
+        await onSubmitFamily({ payerUserId: payer, amount: numAmount, note });
+      } else {
+        await onSubmit(numAmount, note);
+      }
       await hapticSuccess();
     } catch (err: any) {
       await hapticWarning();
@@ -256,10 +302,21 @@ export function SettleUpModal({
 
             {/* Pinned Header */}
             <View style={styles.modalHeader}>
-              <View>
-                <Text style={styles.modalTitle}>Settle Up</Text>
+              <View style={styles.headerTitleCol}>
+                <Text style={styles.modalTitle}>
+                  {isFamilyMode ? 'Settle Family Debt' : 'Settle Up'}
+                </Text>
                 <Text style={styles.modalSubtitle}>
-                  Pay to <Text style={styles.highlightName}>{payeeName}</Text>
+                  {isFamilyMode && familyDebt ? (
+                    <>
+                      <Text style={styles.familyHighlight}>{familyDebt.from_name}</Text> → Pay to{' '}
+                      <Text style={styles.highlightName}>{payeeName}</Text>
+                    </>
+                  ) : (
+                    <>
+                      Pay to <Text style={styles.highlightName}>{payeeName}</Text>
+                    </>
+                  )}
                 </Text>
               </View>
               <Pressable
@@ -282,6 +339,83 @@ export function SettleUpModal({
               keyboardShouldPersistTaps="handled"
               nestedScrollEnabled={true}
             >
+              {/* Family Member Breakdown & Representative Payer Selection */}
+              {isFamilyMode && familyDebt && (
+                <View style={styles.familyBreakdownCard}>
+                  <View style={styles.familyBreakdownHeader}>
+                    <View style={styles.familyBreakdownTitleRow}>
+                      <Ionicons name="home" size={15} color="#A855F7" />
+                      <Text style={styles.familyBreakdownTitle}>
+                        {familyDebt.from_name} Breakdown
+                      </Text>
+                    </View>
+                    <Text style={styles.familyBreakdownTotal}>
+                      {formatCurrency(numAmount, currency)}
+                    </Text>
+                  </View>
+
+                  <View style={styles.breakdownRows}>
+                    {familyPreviewMembers.map((m) => (
+                      <View key={m.user_id} style={styles.breakdownRow}>
+                        <View style={styles.breakdownNameWrap}>
+                          <Text style={styles.breakdownMemberName} numberOfLines={1}>
+                            {m.name}
+                          </Text>
+                          {m.isInternalCredit && (
+                            <View style={styles.creditOffsetPill}>
+                              <Text style={styles.creditOffsetText}>
+                                Credit +{formatCurrency(Math.abs(Number(m.net_balance)), currency)}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                        <Text
+                          style={[
+                            styles.breakdownAmount,
+                            m.isInternalCredit && styles.breakdownCreditAmount,
+                          ]}
+                        >
+                          {m.isInternalCredit
+                            ? 'Offset'
+                            : formatCurrency(m.previewAmount, currency)}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+
+                  <Text style={styles.payerPickerLabel}>WHO IS PAYING ON BEHALF OF FAMILY?</Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.payerChipsRow}
+                  >
+                    {familyDebt.from_members.map((m) => {
+                      const active = selectedPayerId === m.user_id;
+                      return (
+                        <Pressable
+                          key={m.user_id}
+                          style={[styles.payerChip, active && styles.payerChipActive]}
+                          onPress={() => {
+                            void hapticSelection();
+                            setSelectedPayerId(m.user_id);
+                          }}
+                        >
+                          <Ionicons
+                            name={active ? 'checkmark-circle' : 'person-outline'}
+                            size={13}
+                            color={active ? '#06090F' : '#CBD5E1'}
+                          />
+                          <Text style={[styles.payerChipText, active && styles.payerChipTextActive]}>
+                            {m.name}
+                            {m.user_id === familyHeadUserId ? ' (Head)' : ''}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              )}
+
               {/* Amount input */}
               <Text style={styles.inputLabel}>Settlement Amount ({currency})</Text>
               <View style={styles.amountInputContainer}>
@@ -295,7 +429,7 @@ export function SettleUpModal({
                 />
               </View>
               <Text style={styles.outstandingText}>
-                Outstanding Balance: {formatCurrency(debt.amount, currency)}
+                Outstanding Balance: {formatCurrency(activeTarget.amount, currency)}
               </Text>
 
               {/* Pay with UPI section (for INR) */}
@@ -840,5 +974,122 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
     fontSize: 13,
     fontWeight: '600',
+  },
+  headerTitleCol: {
+    flex: 1,
+    paddingRight: 10,
+  },
+  familyHighlight: {
+    color: '#C084FC',
+    fontWeight: '800',
+  },
+  familyBreakdownCard: {
+    backgroundColor: '#0E1524',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(168, 85, 247, 0.3)',
+    padding: 14,
+    marginBottom: 12,
+  },
+  familyBreakdownHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  familyBreakdownTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  familyBreakdownTitle: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
+  familyBreakdownTotal: {
+    color: '#00E5FF',
+    fontSize: 14,
+    fontWeight: '900',
+  },
+  breakdownRows: {
+    gap: 6,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255, 255, 255, 0.06)',
+    marginBottom: 10,
+  },
+  breakdownRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  breakdownNameWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+    minWidth: 0,
+  },
+  breakdownMemberName: {
+    color: '#CBD5E1',
+    fontSize: 12.5,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  creditOffsetPill: {
+    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  creditOffsetText: {
+    color: '#10B981',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  breakdownAmount: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  breakdownCreditAmount: {
+    color: '#10B981',
+  },
+  payerPickerLabel: {
+    color: '#94A3B8',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+    marginBottom: 7,
+  },
+  payerChipsRow: {
+    gap: 7,
+  },
+  payerChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#06090F',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  payerChipActive: {
+    backgroundColor: '#00E5FF',
+    borderColor: '#00E5FF',
+  },
+  payerChipText: {
+    color: '#E2E8F0',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  payerChipTextActive: {
+    color: '#06090F',
+    fontWeight: '900',
   },
 });

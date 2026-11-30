@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from ..models import Expense, ExpenseSplit, Group, GroupMember, Settlement, User
+from ..models import Expense, ExpenseSplit, Group, GroupFamily, GroupFamilyMember, GroupMember, Settlement, User
 from ..repositories.group_repository import get_member_by_email
 from .permissions import get_group_and_role, require_permission
 
@@ -416,6 +416,43 @@ def get_unclaimed_members(
     ]
 
 
+def _migrate_family_and_payer_refs(
+    session: Session,
+    group_id: UUID,
+    from_user_id: UUID,
+    to_user_id: UUID,
+) -> None:
+    """Transfer family head, subgroup membership, and batch payer ownership when claiming a placeholder."""
+    session.execute(
+        update(Settlement)
+        .where(Settlement.paid_by_user_id == from_user_id)
+        .values(paid_by_user_id=to_user_id)
+    )
+    session.execute(
+        update(GroupFamily)
+        .where(GroupFamily.group_id == group_id, GroupFamily.head_user_id == from_user_id)
+        .values(head_user_id=to_user_id)
+    )
+    shadow_fm = session.scalar(
+        select(GroupFamilyMember).where(
+            GroupFamilyMember.group_id == group_id,
+            GroupFamilyMember.user_id == from_user_id,
+        )
+    )
+    if shadow_fm:
+        existing_target_fm = session.scalar(
+            select(GroupFamilyMember).where(
+                GroupFamilyMember.group_id == group_id,
+                GroupFamilyMember.user_id == to_user_id,
+            )
+        )
+        if existing_target_fm:
+            session.delete(shadow_fm)
+        else:
+            shadow_fm.user_id = to_user_id
+    session.flush()
+
+
 def accept_invitation(
     session: Session,
     group_id: UUID,
@@ -490,6 +527,7 @@ def accept_invitation(
                     .where(Settlement.to_user_id == shadow_user_id)
                     .values(to_user_id=caller.id)
                 )
+                _migrate_family_and_payer_refs(session, group_id, shadow_user_id, caller.id)
 
             placeholder.user_id = caller.id
             placeholder.email = caller_email or placeholder.email
@@ -538,6 +576,7 @@ def accept_invitation(
                     .where(Settlement.to_user_id == shadow_user_id)
                     .values(to_user_id=caller.id)
                 )
+                _migrate_family_and_payer_refs(session, group_id, shadow_user_id, caller.id)
 
                 shadow_user = session.get(User, shadow_user_id)
                 if shadow_user:

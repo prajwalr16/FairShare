@@ -23,6 +23,7 @@ import {
   getGroupMembers,
   GroupMember,
 } from '../../services/memberService';
+import { getGroupFamilies, GroupFamily } from '../../services/familyService';
 import { createExpense } from '../../services/expenseService';
 import { getCurrentUser } from '../../services/authService';
 import { getGroupSettings } from '../../services/groupService';
@@ -68,6 +69,7 @@ export default function AddExpenseScreen() {
   const [title, setTitle] = useState(duplicateFrom?.title || '');
   const [amountText, setAmountText] = useState(duplicateFrom?.amount ? String(duplicateFrom.amount) : '');
   const [members, setMembers] = useState<GroupMember[]>([]);
+  const [families, setFamilies] = useState<GroupFamily[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [splitType, setSplitType] = useState<SplitType>(duplicateFrom?.splitType || 'Equal');
   const [splitInputs, setSplitInputs] = useState<SplitInput[]>([]);
@@ -124,13 +126,15 @@ export default function AddExpenseScreen() {
         return;
       }
 
-      const [userResult, memberResult, groupResult] = await Promise.all([
+      const [userResult, memberResult, groupResult, familyResult] = await Promise.all([
         getCurrentUser(),
         getGroupMembers(groupId),
         getGroupSettings(groupId),
+        getGroupFamilies(groupId),
       ]);
 
       if (cancelled) return;
+      setFamilies(familyResult.data || []);
 
       const userId = userResult.data.user?.id || null;
       setCurrentUserId(userId);
@@ -321,6 +325,33 @@ export default function AddExpenseScreen() {
       setValuesCustomized(false);
       return next;
     });
+  };
+
+  const toggleFamilySelection = (family: GroupFamily) => {
+    void hapticSelection();
+    const activeSet = new Set(members.map((m) => m.user_id).filter(Boolean) as string[]);
+    const famIds = family.members.map((m) => m.user_id).filter((id) => activeSet.has(id));
+    if (famIds.length === 0) return;
+
+    setSelectedIds((current) => {
+      const allSelected = famIds.every((id) => current.includes(id));
+      const next = allSelected
+        ? current.filter((id) => !famIds.includes(id))
+        : Array.from(new Set([...current, ...famIds]));
+      setSplitInputs(buildDefaultInputs(splitType, amount, next));
+      setValuesCustomized(false);
+      return next;
+    });
+  };
+
+  const selectAllParticipants = () => {
+    void hapticSelection();
+    const allIds = members.map((m) => m.user_id).filter(Boolean) as string[];
+    const allAlready = allIds.length > 0 && allIds.every((id) => selectedIds.includes(id));
+    const next = allAlready ? [] : allIds;
+    setSelectedIds(next);
+    setSplitInputs(buildDefaultInputs(splitType, amount, next));
+    setValuesCustomized(false);
   };
 
   const changeSplitType = (type: SplitType) => {
@@ -893,6 +924,64 @@ export default function AddExpenseScreen() {
                   </Text>
                 </View>
               </View>
+
+              {families.length > 0 && members.length > 0 && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.familyQuickSelectRow}
+                >
+                  <Pressable
+                    style={[
+                      styles.familyQuickChip,
+                      members.length > 0 && selectedIds.length === members.length && styles.familyQuickChipActive,
+                    ]}
+                    onPress={selectAllParticipants}
+                  >
+                    <Ionicons
+                      name="people"
+                      size={12}
+                      color={selectedIds.length === members.length ? '#06090F' : '#00E5FF'}
+                    />
+                    <Text
+                      style={[
+                        styles.familyQuickChipText,
+                        selectedIds.length === members.length && styles.familyQuickChipTextActive,
+                      ]}
+                    >
+                      All ({members.length})
+                    </Text>
+                  </Pressable>
+                  {families.map((fam) => {
+                    const activeFamIds = fam.members.map((m) => m.user_id).filter((id) =>
+                      members.some((mem) => mem.user_id === id),
+                    );
+                    const allFamSelected =
+                      activeFamIds.length > 0 && activeFamIds.every((id) => selectedIds.includes(id));
+                    return (
+                      <Pressable
+                        key={fam.id}
+                        style={[styles.familyQuickChip, allFamSelected && styles.familyQuickChipFamilyActive]}
+                        onPress={() => toggleFamilySelection(fam)}
+                      >
+                        <Ionicons
+                          name="home"
+                          size={12}
+                          color={allFamSelected ? '#FFFFFF' : '#C084FC'}
+                        />
+                        <Text
+                          style={[
+                            styles.familyQuickChipText,
+                            allFamSelected && styles.familyQuickChipFamilyTextActive,
+                          ]}
+                        >
+                          {fam.name} ({activeFamIds.length})
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              )}
 
               {loadingMembers ? (
                 <View style={styles.loadingCard}>
@@ -1974,6 +2063,42 @@ const styles = StyleSheet.create({
   applyConvertedBtnText: {
     color: '#06090F',
     fontSize: 12,
+    fontWeight: '800',
+  },
+  familyQuickSelectRow: {
+    gap: 8,
+    paddingBottom: 10,
+  },
+  familyQuickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#0E1524',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  familyQuickChipActive: {
+    backgroundColor: '#00E5FF',
+    borderColor: '#00E5FF',
+  },
+  familyQuickChipFamilyActive: {
+    backgroundColor: '#7E22CE',
+    borderColor: '#A855F7',
+  },
+  familyQuickChipText: {
+    color: '#CBD5E1',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  familyQuickChipTextActive: {
+    color: '#06090F',
+    fontWeight: '900',
+  },
+  familyQuickChipFamilyTextActive: {
+    color: '#FFFFFF',
     fontWeight: '800',
   },
 });

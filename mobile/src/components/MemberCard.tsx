@@ -22,12 +22,14 @@ type Props = {
   member: Member;
   isOwner?: boolean;
   onRemove?: () => void;
+  familyBadge?: { name: string; isHead?: boolean } | null;
 };
 
 export default function MemberCard({
   member,
   isOwner = false,
   onRemove,
+  familyBadge = null,
 }: Props) {
   const isPlaceholder = Boolean(member.is_placeholder);
   const name =
@@ -89,6 +91,21 @@ export default function MemberCard({
             </Text>
           ) : null}
         </View>
+
+        {familyBadge ? (
+          <View style={styles.familyBadgeRow}>
+            <View style={[styles.familyBadgePill, familyBadge.isHead && styles.familyBadgeHead]}>
+              <Ionicons
+                name={familyBadge.isHead ? 'star' : 'home-outline'}
+                size={11}
+                color={familyBadge.isHead ? '#F59E0B' : '#A855F7'}
+              />
+              <Text style={[styles.familyBadgeText, familyBadge.isHead && styles.familyBadgeHeadText]}>
+                {familyBadge.name}{familyBadge.isHead ? ' • Head' : ''}
+              </Text>
+            </View>
+          </View>
+        ) : null}
       </View>
 
       {isPlaceholder ? (
@@ -223,5 +240,37 @@ const styles = StyleSheet.create({
 
   removeButton: {
     paddingLeft: 12,
+  },
+
+  familyBadgeRow: {
+    flexDirection: 'row',
+    marginTop: 6,
+  },
+
+  familyBadgePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(168, 85, 247, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(168, 85, 247, 0.35)',
+    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+
+  familyBadgeHead: {
+    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+    borderColor: 'rgba(245, 158, 11, 0.4)',
+  },
+
+  familyBadgeText: {
+    color: '#C084FC',
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+
+  familyBadgeHeadText: {
+    color: '#FBBF24',
   },
 });

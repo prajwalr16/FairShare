@@ -7,12 +7,15 @@ from .settlement import Settlement
 from .trip import Trip, TripStop
 from .push_token import PushToken
 from .checklist import TripChecklist, TripChecklistUserStatus
+from .family import GroupFamily, GroupFamilyMember
 
 __all__ = [
     "Base",
     "User",
     "Group",
     "GroupMember",
+    "GroupFamily",
+    "GroupFamilyMember",
     "Expense",
     "ExpenseSplit",
     "Settlement",

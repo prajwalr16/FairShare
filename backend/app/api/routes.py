@@ -35,6 +35,7 @@ from ..services.checklist_service import (
     update_checklist_item,
     delete_checklist_item,
 )
+from ..schemas.family import FamilySettlementCreate, GroupFamilyCreate, GroupFamilyOut, GroupFamilyUpdate
 from ..schemas.notification import PushTokenRegister
 from ..schemas.place import PlaceSearchResponse
 from ..schemas.settlement import SettlementCreate, SettlementResponse, SettlementUpdate
@@ -42,12 +43,13 @@ from ..schemas.user import UserProfileUpdate, UserResponse
 from ..services.balance_service import compute_balances, compute_financial_snapshot
 from ..services.debt_service import get_group_debts
 from ..services.expense_service import create_expense, delete_expense, get_details, list_group_expenses, update_expense
+from ..services.family_service import create_group_family, delete_group_family, list_group_families, update_group_family
 from ..services.group_service import create_group, delete_group, get_overview, get_settings, leave_group, list_groups, list_members, remove_member, update_role, update_settings
 from ..services.notification_service import notify_group_expense, notify_settlement, register_push_token
 from ..services.permissions import get_group_and_role
 from ..services.invite_service import accept_invitation, batch_add_members, get_pending_invitation, get_unclaimed_members, invite_member
 from ..services.place_service import search_places
-from ..services.settlement_service import create_settlement, delete_settlement, list_group_settlements, update_settlement
+from ..services.settlement_service import create_family_settlement, create_settlement, delete_settlement, delete_settlement_batch, list_group_settlements, update_settlement
 
 router = APIRouter(prefix="/api/v1")
 
@@ -256,6 +258,39 @@ def record_settlement_route(request: Request, group_id: UUID, payload: Settlemen
     return st
 
 
+@router.post("/groups/{group_id}/settlements/family", response_model=list[SettlementResponse], status_code=status.HTTP_201_CREATED)
+@limiter.limit("60/minute")
+def record_family_settlement_route(request: Request, group_id: UUID, payload: FamilySettlementCreate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
+    rows = create_family_settlement(
+        session=session,
+        group_id=group_id,
+        caller_id=user.id,
+        from_family_id=payload.from_family_id,
+        from_user_id=payload.from_user_id,
+        to_family_id=payload.to_family_id,
+        to_user_id=payload.to_user_id,
+        payer_user_id=payload.payer_user_id,
+        amount=payload.amount,
+        note=payload.note,
+    )
+    for row in rows:
+        notify_settlement(
+            session,
+            group_id,
+            row.paid_by_user_id or row.from_user_id,
+            getattr(row, "paid_by_name", None) or user.full_name or user.email,
+            row.to_user_id,
+            row.amount,
+        )
+    return rows
+
+
+@router.delete("/groups/{group_id}/settlements/batches/{batch_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_settlement_batch_route(group_id: UUID, batch_id: UUID, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
+    delete_settlement_batch(session, group_id, batch_id, user.id)
+    return None
+
+
 @router.put("/groups/{group_id}/settlements/{settlement_id}", response_model=SettlementResponse)
 def update_settlement_route(group_id: UUID, settlement_id: UUID, payload: SettlementUpdate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
     return update_settlement(session, group_id, settlement_id, payload.amount, payload.note, user.id)
@@ -264,6 +299,42 @@ def update_settlement_route(group_id: UUID, settlement_id: UUID, payload: Settle
 @router.delete("/groups/{group_id}/settlements/{settlement_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_settlement_route(group_id: UUID, settlement_id: UUID, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
     delete_settlement(session, group_id, settlement_id, user.id)
+    return None
+
+
+@router.get("/groups/{group_id}/families", response_model=list[GroupFamilyOut])
+def list_families_route(group_id: UUID, user: CurrentUser = Depends(get_current_user), session: Session = Depends(get_read_db)):
+    return list_group_families(session, group_id, user.id)
+
+
+@router.post("/groups/{group_id}/families", response_model=GroupFamilyOut, status_code=status.HTTP_201_CREATED)
+def create_family_route(group_id: UUID, payload: GroupFamilyCreate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
+    return create_group_family(
+        session=session,
+        group_id=group_id,
+        caller_id=user.id,
+        name=payload.name,
+        member_user_ids=payload.member_user_ids,
+        head_user_id=payload.head_user_id,
+    )
+
+
+@router.put("/groups/{group_id}/families/{family_id}", response_model=GroupFamilyOut)
+def update_family_route(group_id: UUID, family_id: UUID, payload: GroupFamilyUpdate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
+    return update_group_family(
+        session=session,
+        group_id=group_id,
+        family_id=family_id,
+        caller_id=user.id,
+        name=payload.name,
+        member_user_ids=payload.member_user_ids,
+        head_user_id=payload.head_user_id,
+    )
+
+
+@router.delete("/groups/{group_id}/families/{family_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_family_route(group_id: UUID, family_id: UUID, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
+    delete_group_family(session, group_id, family_id, user.id)
     return None
 
 

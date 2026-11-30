@@ -123,4 +123,19 @@ describe('upiScheme Utility Unit Tests', () => {
     assert.ok(decoded.includes('prajwal@okhdfcbank'));
     assert.ok(decoded.includes('upi://pay?'));
   });
+
+  it('includes optional family member breakdown in WhatsApp reminder when provided', () => {
+    const reminderUrl = buildWhatsAppReminder({
+      payeeName: 'Patel Family',
+      amount: 180,
+      currency: 'INR',
+      groupName: 'Family Trip',
+      breakdownText: 'A ₹50.00 • B ₹40.00 • C ₹50.00 • D ₹40.00',
+    });
+
+    const decoded = decodeURIComponent(reminderUrl);
+    assert.ok(decoded.includes('Breakdown:'));
+    assert.ok(decoded.includes('A ₹50.00'));
+    assert.ok(decoded.includes('180.00'));
+  });
 });

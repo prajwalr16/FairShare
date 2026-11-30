@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from .balance import BalanceResponse, DebtRelationship
 from .common import APIModel
 from .expense import ExpenseSummary
+from .family import FamilyBalanceOut, FamilyDebtRelationship, GroupFamilyOut
 from .settlement import SettlementResponse
 
 SUPPORTED_GROUP_TYPES = {"Trip", "Home", "Friends", "Office", "Other"}
@@ -178,3 +179,7 @@ class GroupFinancialResponse(APIModel):
     balances: list[BalanceResponse]
     direct: list[DebtRelationship]
     simplified: list[DebtRelationship]
+    families: list[GroupFamilyOut] = Field(default_factory=list)
+    family_balances: list[FamilyBalanceOut] = Field(default_factory=list)
+    family_direct: list[FamilyDebtRelationship] = Field(default_factory=list)
+    family_simplified: list[FamilyDebtRelationship] = Field(default_factory=list)

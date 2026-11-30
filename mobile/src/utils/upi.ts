@@ -89,6 +89,7 @@ export async function openWhatsAppReminder(params: {
   currency: string;
   groupName?: string;
   payeeUpiId?: string;
+  breakdownText?: string;
 }): Promise<boolean> {
   const url = buildWhatsAppReminder(params);
   try {

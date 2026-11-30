@@ -99,13 +99,15 @@ export function buildWhatsAppReminder(params: {
   currency: string;
   groupName?: string;
   payeeUpiId?: string;
+  breakdownText?: string;
 }): string {
   const amountStr = `${params.currency || '₹'} ${params.amount.toFixed(2)}`;
   const groupStr = params.groupName ? ` for *${params.groupName}*` : '';
+  const breakdownLine = params.breakdownText ? `\n🧾 *Breakdown:* ${params.breakdownText}` : '';
   const upiLink = params.payeeUpiId
     ? `\n\n📲 *Quick UPI Pay:* upi://pay?pa=${params.payeeUpiId}&pn=${encodeURIComponent(params.payeeName)}&am=${params.amount.toFixed(2)}&cu=INR`
     : '';
 
-  const text = `Hey! 👋 Just a quick friendly settlement reminder${groupStr} on FairShare:\n\n💰 *Amount:* ${amountStr}\n👤 *Pay to:* ${params.payeeName}${params.payeeUpiId ? ` (${params.payeeUpiId})` : ''}${upiLink}\n\nLet's settle up whenever you have a moment. Thanks! ✨`;
+  const text = `Hey! 👋 Just a quick friendly settlement reminder${groupStr} on FairShare:\n\n💰 *Amount:* ${amountStr}\n👤 *Pay to:* ${params.payeeName}${params.payeeUpiId ? ` (${params.payeeUpiId})` : ''}${breakdownLine}${upiLink}\n\nLet's settle up whenever you have a moment. Thanks! ✨`;
   return `https://wa.me/?text=${encodeURIComponent(text)}`;
 }
