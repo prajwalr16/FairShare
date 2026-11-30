@@ -319,20 +319,26 @@ export async function getGroupExpenses(
   limit?: number,
   category?: ExpenseCategory | 'All',
   scope: 'all' | 'mine' = 'all',
-  paidBy?: string | null,
   paidByOrSignal?: string | null | AbortSignal,
   maybeSignal?: AbortSignal,
 ) {
+  const isSignalInFifthArg =
+    paidByOrSignal && typeof paidByOrSignal === 'object' && 'aborted' in paidByOrSignal;
+  const resolvedPaidBy = isSignalInFifthArg
+    ? null
+    : (paidByOrSignal as string | null | undefined);
+  const signal = isSignalInFifthArg
+    ? (paidByOrSignal as AbortSignal)
+    : maybeSignal;
+  const isUnfiltered = (!category || category === 'All') && scope === 'all' && !resolvedPaidBy;
+
   try {
-    const isSignal = paidByOrSignal && typeof paidByOrSignal === 'object' && 'aborted' in paidByOrSignal;
-    const paidBy = isSignal ? null : (paidByOrSignal as string | null | undefined);
-    const signal = isSignal ? (paidByOrSignal as AbortSignal) : maybeSignal;
     const params = new URLSearchParams();
 
     if (limit) params.set('limit', String(limit));
     if (category && category !== 'All') params.set('category', category);
     if (scope !== 'all') params.set('scope', scope);
-    if (paidBy) params.set('paid_by', paidBy);
+    if (resolvedPaidBy) params.set('paid_by', resolvedPaidBy);
 
     const query = params.toString() ? `?${params.toString()}` : '';
 
@@ -341,12 +347,16 @@ export async function getGroupExpenses(
       { signal },
     );
 
-    void setPersistentCache(CacheKeys.groupExpenses(groupId), data);
+    if (isUnfiltered) {
+      void setPersistentCache(CacheKeys.groupExpenses(groupId), data);
+    }
     return { data, error: null };
   } catch (error: any) {
-    const cached = await getPersistentCache<ExpenseDetailsRecord[]>(CacheKeys.groupExpenses(groupId));
-    if (cached) {
-      return { data: cached, error: null };
+    if (isUnfiltered) {
+      const cached = await getPersistentCache<ExpenseDetailsRecord[]>(CacheKeys.groupExpenses(groupId));
+      if (cached) {
+        return { data: cached, error: null };
+      }
     }
     return { data: null, error };
   }

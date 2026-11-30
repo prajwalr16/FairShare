@@ -2100,9 +2100,18 @@ export default function GroupDetailsScreen() {
       <ExportStatementModal
         visible={showExportModal}
         onClose={() => setShowExportModal(false)}
+        groupId={groupId}
         group={overview}
         expenses={expenses}
         settlements={settlements}
+        members={members}
+        balances={balances}
+        debts={debts}
+        families={families}
+        familyBalances={familyBalances}
+        familyDebts={familyDebts}
+        initialGroupByFamily={groupByFamily}
+        initialSimplifyDebts={simplifyDebts}
       />
     </>
   );

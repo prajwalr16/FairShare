@@ -112,18 +112,21 @@ def list_group_families(session: Session, group_id: UUID, user_id: UUID | None =
     return _serialize_families(session, group_id, families)
 
 
+def _default_family_name(head_display_name: str) -> str:
+    base = (head_display_name or "").strip() or "Member"
+    suffix = "'s Family"
+    max_base = max(1, 80 - len(suffix))
+    return f"{base[:max_base]}{suffix}"
+
+
 def _validate_family_payload(
     session: Session,
     group_id: UUID,
-    name: str,
+    name: str | None,
     member_user_ids: list[UUID],
     head_user_id: UUID | None,
     exclude_family_id: UUID | None = None,
-) -> tuple[str, list[UUID], UUID | None]:
-    clean_name = name.strip()
-    if not clean_name:
-        raise HTTPException(status_code=400, detail="Family name is required.")
-
+) -> tuple[str, list[UUID], UUID]:
     unique_ids: list[UUID] = []
     for uid in member_user_ids:
         if uid not in unique_ids:
@@ -136,8 +139,15 @@ def _validate_family_payload(
     if missing:
         raise HTTPException(status_code=400, detail="All family members must be active group members.")
 
-    if head_user_id is not None and head_user_id not in unique_ids:
+    if head_user_id is None:
+        raise HTTPException(status_code=400, detail="Family head / default payer is required.")
+    if head_user_id not in unique_ids:
         raise HTTPException(status_code=400, detail="Family head must be a member of the family.")
+
+    clean_name = (name or "").strip()
+    if not clean_name:
+        head_member, head_user = active_map[head_user_id]
+        clean_name = _default_family_name(_member_display_name(head_member, head_user))
 
     # Ensure each member belongs to at most one family in this group
     conflict_stmt = (
@@ -168,9 +178,9 @@ def create_group_family(
     session: Session,
     group_id: UUID,
     caller_id: UUID,
-    name: str,
+    name: str | None,
     member_user_ids: list[UUID],
-    head_user_id: UUID | None = None,
+    head_user_id: UUID,
 ) -> dict:
     _, role = get_group_and_role(session, group_id, caller_id)
     require_permission(role, "money", "Viewers cannot create or manage families.")
@@ -207,9 +217,9 @@ def update_group_family(
     group_id: UUID,
     family_id: UUID,
     caller_id: UUID,
-    name: str,
+    name: str | None,
     member_user_ids: list[UUID],
-    head_user_id: UUID | None = None,
+    head_user_id: UUID,
 ) -> dict:
     _, role = get_group_and_role(session, group_id, caller_id)
     require_permission(role, "money", "Viewers cannot edit families.")
@@ -263,11 +273,13 @@ def delete_group_family(session: Session, group_id: UUID, family_id: UUID, calle
 
 
 def remove_user_from_group_families(session: Session, group_id: UUID, user_id: UUID) -> None:
-    """Clean up family membership and head reference when a member leaves or is removed."""
-    families = session.scalars(
-        select(GroupFamily).where(GroupFamily.group_id == group_id, GroupFamily.head_user_id == user_id)
-    ).all()
-    for fam in families:
+    """Clean up family membership and reassign head reference if members remain."""
+    families_headed = list(
+        session.scalars(
+            select(GroupFamily).where(GroupFamily.group_id == group_id, GroupFamily.head_user_id == user_id)
+        ).all()
+    )
+    for fam in families_headed:
         fam.head_user_id = None
     session.execute(
         delete(GroupFamilyMember).where(
@@ -276,13 +288,22 @@ def remove_user_from_group_families(session: Session, group_id: UUID, user_id: U
         )
     )
     session.flush()
-    # Prune any family that now has zero members left
-    remaining_family_ids = set(
+    # Prune empty families and reassign head for any surviving family that lost its head
+    remaining_rows = list(
         session.scalars(
-            select(GroupFamilyMember.family_id).where(GroupFamilyMember.group_id == group_id)
+            select(GroupFamilyMember)
+            .where(GroupFamilyMember.group_id == group_id)
+            .order_by(GroupFamilyMember.created_at.asc())
         ).all()
     )
+    first_member_by_fam: dict[UUID, UUID] = {}
+    for row in remaining_rows:
+        first_member_by_fam.setdefault(row.family_id, row.user_id)
+
     all_families = session.scalars(select(GroupFamily).where(GroupFamily.group_id == group_id)).all()
     for fam in all_families:
-        if fam.id not in remaining_family_ids:
+        replacement_head = first_member_by_fam.get(fam.id)
+        if replacement_head is None:
             session.delete(fam)
+        elif fam.head_user_id is None:
+            fam.head_user_id = replacement_head

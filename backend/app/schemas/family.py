@@ -10,17 +10,17 @@ from .common import APIModel
 
 
 class GroupFamilyCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
+    name: str | None = Field(default=None, max_length=80)
     member_user_ids: list[UUID] = Field(min_length=1, max_length=50)
-    head_user_id: UUID | None = None
+    head_user_id: UUID
 
     @field_validator("name")
     @classmethod
-    def clean_name(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Family name is required.")
-        return value
+    def clean_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
     @field_validator("member_user_ids")
     @classmethod

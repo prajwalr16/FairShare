@@ -288,24 +288,54 @@ def test_family_conflicts_permissions_placeholder_claim_and_cleanup(client, seed
     )
     assert bad_head.status_code == 400
 
-    # Create Family 1 with Dad & Kid
-    f1 = client.post(
+    # Missing head_user_id -> 422 validation error (Family Head is compulsory)
+    missing_head = client.post(
         f"/api/v1/groups/{gid}/families",
+        json={"name": "No Head Family", "member_user_ids": [str(uid_kid)]},
+    )
+    assert missing_head.status_code == 422
+
+    # Optional family name omitted -> auto-named using Head ("Dad's Family")
+    auto_named_res = client.post(
+        f"/api/v1/groups/{gid}/families",
+        json={"member_user_ids": [str(uid_dad), str(uid_kid)], "head_user_id": str(uid_dad)},
+    )
+    assert auto_named_res.status_code == 201, auto_named_res.text
+    auto_fam = auto_named_res.json()
+    assert auto_fam["name"] == "Dad's Family"
+    assert UUID(auto_fam["head_user_id"]) == uid_dad
+
+    # Updating name to blank re-derives using new Head ("Kid's Family"), then rename to "Verma Family"
+    rename_blank = client.put(
+        f"/api/v1/groups/{gid}/families/{auto_fam['id']}",
+        json={"name": "   ", "member_user_ids": [str(uid_dad), str(uid_kid)], "head_user_id": str(uid_kid)},
+    )
+    assert rename_blank.status_code == 200, rename_blank.text
+    assert rename_blank.json()["name"] == "Kid's Family"
+
+    f1 = client.put(
+        f"/api/v1/groups/{gid}/families/{auto_fam['id']}",
         json={"name": "Verma Family", "member_user_ids": [str(uid_dad), str(uid_kid)], "head_user_id": str(uid_dad)},
     )
-    assert f1.status_code == 201
+    assert f1.status_code == 200
     f1_id = f1.json()["id"]
 
     # Conflict: cannot add Kid into Family 2 without removing from Verma Family
     conflict = client.post(
         f"/api/v1/groups/{gid}/families",
-        json={"name": "Family 2", "member_user_ids": [str(uid_kid)]},
+        json={"name": "Family 2", "member_user_ids": [str(uid_kid)], "head_user_id": str(uid_kid)},
     )
     assert conflict.status_code == 409
 
-    # Switch to USER_B (viewer) -> blocked from creating, updating, or deleting families (403)
+    # Switch to USER_B (viewer) -> blocked from creating or deleting families (403)
     app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=USER_B, email="b@example.com", full_name="B")
-    assert client.post(f"/api/v1/groups/{gid}/families", json={"name": "V Fam", "member_user_ids": [str(USER_B)]}).status_code == 403
+    assert (
+        client.post(
+            f"/api/v1/groups/{gid}/families",
+            json={"name": "V Fam", "member_user_ids": [str(USER_B)], "head_user_id": str(USER_B)},
+        ).status_code
+        == 403
+    )
     assert client.delete(f"/api/v1/groups/{gid}/families/{f1_id}").status_code == 403
 
     # Switch to USER_C who accepts invitation & claims "Dad" placeholder
@@ -322,12 +352,14 @@ def test_family_conflicts_permissions_placeholder_claim_and_cleanup(client, seed
     assert UUID(fams_after[0]["head_user_id"]) == USER_C
     assert {UUID(m["user_id"]) for m in fams_after[0]["members"]} == {USER_C, uid_kid}
 
-    # Verify removing Kid (who has 0 balance) updates family members cleanly
+    # Verify removing current Head (USER_C) cleanly promotes remaining member (uid_kid) to Head!
     app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=USER_A, email="a@example.com", full_name="A")
-    kid_member_id = created[1]["id"]
-    assert client.delete(f"/api/v1/groups/{gid}/members/{kid_member_id}").status_code == 204
+    members_now = client.get(f"/api/v1/groups/{gid}/members").json()
+    dad_member_row = next(m for m in members_now if m["user_id"] and UUID(m["user_id"]) == USER_C)
+    assert client.delete(f"/api/v1/groups/{gid}/members/{dad_member_row['id']}").status_code == 204
     fams_after_remove = client.get(f"/api/v1/groups/{gid}/families").json()
-    assert [UUID(m["user_id"]) for m in fams_after_remove[0]["members"]] == [USER_C]
+    assert [UUID(m["user_id"]) for m in fams_after_remove[0]["members"]] == [uid_kid]
+    assert UUID(fams_after_remove[0]["head_user_id"]) == uid_kid
 
     # Disband family -> 204
     assert client.delete(f"/api/v1/groups/{gid}/families/{f1_id}").status_code == 204

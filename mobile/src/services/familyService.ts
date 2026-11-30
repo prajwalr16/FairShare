@@ -60,9 +60,9 @@ export type FamilyDebt = {
 };
 
 export type FamilyMutationPayload = {
-  name: string;
+  name?: string | null;
   member_user_ids: string[];
-  head_user_id?: string | null;
+  head_user_id: string;
 };
 
 export type RecordFamilySettlementInput = {
@@ -90,9 +90,9 @@ export async function createGroupFamily(groupId: string, payload: FamilyMutation
     const data = await apiRequest<GroupFamily>(`/groups/${groupId}/families`, {
       method: 'POST',
       body: {
-        name: payload.name.trim(),
+        name: payload.name?.trim() || null,
         member_user_ids: payload.member_user_ids,
-        head_user_id: payload.head_user_id || null,
+        head_user_id: payload.head_user_id,
       },
     });
     invalidateGroupOverview(groupId);
@@ -112,9 +112,9 @@ export async function updateGroupFamily(
     const data = await apiRequest<GroupFamily>(`/groups/${groupId}/families/${familyId}`, {
       method: 'PUT',
       body: {
-        name: payload.name.trim(),
+        name: payload.name?.trim() || null,
         member_user_ids: payload.member_user_ids,
-        head_user_id: payload.head_user_id || null,
+        head_user_id: payload.head_user_id,
       },
     });
     invalidateGroupOverview(groupId);
