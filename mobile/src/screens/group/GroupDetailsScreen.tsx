@@ -55,6 +55,8 @@ import {
 import { recordSettlement, GroupSettlement } from '../../services/settlementService';
 import { ManageFamilyModal } from '../../components/ManageFamilyModal';
 import {
+  buildFamilyColorMap,
+  FamilyColorTheme,
   formatFamilyBreakdownSummary,
   groupActivitySettlements,
   GroupedSettlementCard,
@@ -82,7 +84,7 @@ function money(value: number | string | null | undefined, currency: string) {
 }
 
 function displayMember(member?: GroupMember | null) {
-  return member?.full_name?.trim() || member?.email?.trim() || 'Member';
+  return member?.display_name?.trim() || member?.full_name?.trim() || 'Member';
 }
 
 function displayBalance(balance?: GroupBalance | null) {
@@ -457,7 +459,7 @@ export default function GroupDetailsScreen() {
     const map = new Map<string, string>();
     members.forEach((m) => {
       if (m.user_id) {
-        map.set(m.user_id, m.full_name?.trim() || m.email?.trim() || 'Member');
+        map.set(m.user_id, m.display_name?.trim() || m.full_name?.trim() || 'Member');
       }
     });
     return map;
@@ -502,19 +504,23 @@ export default function GroupDetailsScreen() {
     return tab === 'Overview' ? list.slice(0, 4) : list;
   }, [familyDebts.direct, familyDebts.simplified, simplifyDebts, tab]);
 
+  const familyColorMap = useMemo(() => buildFamilyColorMap(families), [families]);
+
   const memberFamilyBadgeMap = useMemo(() => {
-    const map = new Map<string, { name: string; isHead: boolean; family: GroupFamily }>();
+    const map = new Map<string, { name: string; isHead: boolean; family: GroupFamily; color?: FamilyColorTheme }>();
     for (const fam of families) {
+      const color = familyColorMap.get(fam.id);
       for (const fm of fam.members) {
         map.set(fm.user_id, {
           name: fam.name,
           isHead: Boolean(fam.head_user_id && fm.user_id === fam.head_user_id),
           family: fam,
+          color,
         });
       }
     }
     return map;
-  }, [families]);
+  }, [families, familyColorMap]);
 
   const toggleFamilyBalanceExpanded = (entityId: string) => {
     void hapticSelection();
@@ -933,11 +939,20 @@ export default function GroupDetailsScreen() {
         const summaryText = fd.from_is_family || fd.from_members.length > 1
           ? formatFamilyBreakdownSummary(fd.from_members, currency)
           : '';
+        const fromFamColor = fd.from_family_id ? familyColorMap.get(fd.from_family_id) : undefined;
         return (
-          <View key={`${fd.from_entity_id}-${fd.to_entity_id}`} style={styles.debtCard}>
+          <View
+            key={`${fd.from_entity_id}-${fd.to_entity_id}`}
+            style={[
+              styles.debtCard,
+              fromFamColor ? { borderColor: fromFamColor.border } : null,
+            ]}
+          >
             <View style={styles.debtInfo}>
               <View style={styles.familyDebtTitleRow}>
-                {fd.from_is_family && <Ionicons name="home" size={13} color="#C084FC" />}
+                {fd.from_is_family && (
+                  <Ionicons name="home" size={13} color={fromFamColor?.accent || '#C084FC'} />
+                )}
                 <Text style={styles.debtNames} numberOfLines={1}>
                   {fd.from_name} → {fd.to_name}
                 </Text>
@@ -1738,17 +1753,31 @@ export default function GroupDetailsScreen() {
                       const net = Number(fb.net_balance);
                       const isExpanded = Boolean(expandedFamilyBalances[fb.entity_id]);
                       const netText = Math.abs(net) < 0.005 ? 'Settled' : net > 0 ? `+${net.toFixed(2)}` : net.toFixed(2);
+                      const famColor = fb.is_family && fb.family_id ? familyColorMap.get(fb.family_id) : undefined;
                       return (
-                        <View key={fb.entity_id} style={[styles.balanceCard, styles.familyBalanceCard]}>
+                        <View
+                          key={fb.entity_id}
+                          style={[
+                            styles.balanceCard,
+                            styles.familyBalanceCard,
+                            famColor ? { borderColor: famColor.border } : null,
+                          ]}
+                        >
                           <Pressable
                             style={styles.familyBalanceHeader}
                             onPress={() => fb.is_family && toggleFamilyBalanceExpanded(fb.entity_id)}
                             disabled={!fb.is_family}
                           >
                             <View style={styles.balanceIdentity}>
-                              <View style={[styles.avatar, fb.is_family && styles.familyAvatar]}>
+                              <View
+                                style={[
+                                  styles.avatar,
+                                  fb.is_family && styles.familyAvatar,
+                                  famColor ? { backgroundColor: famColor.bg } : null,
+                                ]}
+                              >
                                 {fb.is_family ? (
-                                  <Ionicons name="home" size={16} color="#C084FC" />
+                                  <Ionicons name="home" size={16} color={famColor?.accent || '#C084FC'} />
                                 ) : (
                                   <Text style={styles.avatarText}>{(fb.name || 'M').charAt(0).toUpperCase()}</Text>
                                 )}
@@ -1815,9 +1844,9 @@ export default function GroupDetailsScreen() {
                       return (
                         <View key={balance.user_id} style={styles.balanceCard}>
                           <View style={styles.balanceIdentity}>
-                            <View style={styles.avatar}><Text style={styles.avatarText}>{(balance.full_name || balance.email || 'M').charAt(0).toUpperCase()}</Text></View>
+                            <View style={styles.avatar}><Text style={styles.avatarText}>{(balance.full_name || 'M').charAt(0).toUpperCase()}</Text></View>
                             <View style={styles.flexOne}>
-                              <Text style={styles.balanceName} numberOfLines={1}>{balance.full_name || balance.email || 'Member'}</Text>
+                              <Text style={styles.balanceName} numberOfLines={1}>{balance.full_name || 'Member'}</Text>
                               <Text style={styles.balanceMeta}>Paid {money(balance.total_paid, currency)} • Share {money(balance.total_owed, currency)}</Text>
                             </View>
                           </View>
@@ -1875,22 +1904,33 @@ export default function GroupDetailsScreen() {
 
                 {families.length > 0 && (
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.familySummaryStrip}>
-                    {families.map((fam) => (
-                      <Pressable
-                        key={fam.id}
-                        style={styles.familyStripChip}
-                        onPress={() => {
-                          setEditingFamily(fam);
-                          setShowManageFamily(true);
-                        }}
-                      >
-                        <Ionicons name="home" size={12} color="#C084FC" />
-                        <Text style={styles.familyStripChipText}>
-                          {fam.name} ({fam.members.length})
-                        </Text>
-                        <Ionicons name="pencil-outline" size={11} color="#94A3B8" />
-                      </Pressable>
-                    ))}
+                    {families.map((fam) => {
+                      const famColor = familyColorMap.get(fam.id);
+                      return (
+                        <Pressable
+                          key={fam.id}
+                          style={[
+                            styles.familyStripChip,
+                            famColor ? { backgroundColor: famColor.bg, borderColor: famColor.border } : null,
+                          ]}
+                          onPress={() => {
+                            setEditingFamily(fam);
+                            setShowManageFamily(true);
+                          }}
+                        >
+                          <Ionicons name="home" size={12} color={famColor?.accent || '#C084FC'} />
+                          <Text
+                            style={[
+                              styles.familyStripChipText,
+                              famColor ? { color: famColor.text } : null,
+                            ]}
+                          >
+                            {fam.name} ({fam.members.length})
+                          </Text>
+                          <Ionicons name="pencil-outline" size={11} color="#94A3B8" />
+                        </Pressable>
+                      );
+                    })}
                   </ScrollView>
                 )}
 

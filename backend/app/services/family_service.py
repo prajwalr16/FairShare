@@ -15,10 +15,6 @@ def _member_display_name(member: GroupMember | None, user: User | None) -> str:
         return member.display_name.strip()
     if user and user.full_name and user.full_name.strip():
         return user.full_name.strip()
-    if user and user.email:
-        return user.email
-    if member and member.email:
-        return member.email
     return "Member"
 
 
@@ -35,6 +31,7 @@ def _serialize_families(
     session: Session,
     group_id: UUID,
     families: list[GroupFamily],
+    current_user_id: UUID | None = None,
 ) -> list[dict]:
     if not families:
         return []
@@ -72,11 +69,12 @@ def _serialize_families(
             is_head = bool(fam.head_user_id and fm.user_id == fam.head_user_id)
             if is_head:
                 head_name = name
+            raw_email = user_obj.email if user_obj else (member_obj.email if member_obj else None)
             members_out.append(
                 {
                     "user_id": fm.user_id,
                     "full_name": name,
-                    "email": (user_obj.email if user_obj else (member_obj.email if member_obj else None)),
+                    "email": raw_email if (current_user_id and fm.user_id == current_user_id) else None,
                     "is_placeholder": bool(member_obj.is_placeholder) if member_obj else False,
                     "is_head": is_head,
                 }
@@ -109,7 +107,7 @@ def list_group_families(session: Session, group_id: UUID, user_id: UUID | None =
             .order_by(GroupFamily.created_at.asc(), GroupFamily.name.asc())
         ).all()
     )
-    return _serialize_families(session, group_id, families)
+    return _serialize_families(session, group_id, families, current_user_id=user_id)
 
 
 def _default_family_name(head_display_name: str) -> str:
@@ -209,7 +207,7 @@ def create_group_family(
 
     session.commit()
     session.refresh(family)
-    return _serialize_families(session, group_id, [family])[0]
+    return _serialize_families(session, group_id, [family], current_user_id=caller_id)[0]
 
 
 def update_group_family(
@@ -255,7 +253,7 @@ def update_group_family(
 
     session.commit()
     session.refresh(family)
-    return _serialize_families(session, group_id, [family])[0]
+    return _serialize_families(session, group_id, [family], current_user_id=caller_id)[0]
 
 
 def delete_group_family(session: Session, group_id: UUID, family_id: UUID, caller_id: UUID) -> None:

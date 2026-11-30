@@ -5,11 +5,13 @@ import {
   StatementData,
   StatementOptions,
   buildNormalizedStatement,
+  buildStatementXlsxSheets,
   generateGroupCsv,
   generateGroupExcelHtml,
   generateGroupPrintableHtml,
   generateGroupTextReport,
 } from './statementFormatter';
+import { buildXlsxWorkbook } from './xlsxBuilder';
 
 export {
   ExportExpenseItem,
@@ -29,7 +31,7 @@ function sanitizeFilenameBase(groupName?: string | null): string {
 }
 
 function triggerWebBlobDownload(
-  content: string,
+  content: string | Uint8Array,
   mimeType: string,
   filename: string,
   withUtf8Bom = true,
@@ -43,8 +45,13 @@ function triggerWebBlobDownload(
   }
 
   try {
-    const payload = withUtf8Bom ? `\uFEFF${content}` : content;
-    const blob = new Blob([payload], { type: mimeType });
+    const blobPart: BlobPart =
+      typeof content === 'string'
+        ? withUtf8Bom
+          ? `\uFEFF${content}`
+          : content
+        : (content as unknown as BlobPart);
+    const blob = new Blob([blobPart], { type: mimeType });
     const url = window.URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -115,19 +122,19 @@ function printViaHiddenIframe(html: string): boolean {
 }
 
 /**
- * Triggers Excel workbook (.xls) download on Web or shares structured report on Native.
+ * Triggers native OOXML Excel workbook (.xlsx) download on Web or shares structured report on Native.
  */
 export async function downloadGroupExcel(data: StatementData): Promise<boolean> {
   const cleanName = sanitizeFilenameBase(data.group.name);
-  const filename = `FairShare_${cleanName}_Statement.xls`;
+  const filename = `FairShare_${cleanName}_Statement.xlsx`;
 
   if (Platform.OS === 'web') {
-    const htmlWorkbook = generateGroupExcelHtml(data);
+    const workbookBytes = buildXlsxWorkbook(buildStatementXlsxSheets(data));
     return triggerWebBlobDownload(
-      htmlWorkbook,
-      'application/vnd.ms-excel;charset=utf-8;',
+      workbookBytes,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       filename,
-      true,
+      false,
     );
   }
 

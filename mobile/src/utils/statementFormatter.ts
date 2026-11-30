@@ -288,13 +288,13 @@ export function buildNormalizedStatement(data: StatementData): NormalizedStateme
   const memberNameMap = new Map<string, string>();
   for (const m of data.members || []) {
     if (m.user_id) {
-      const label = (m.full_name || m.display_name || m.email || '').trim();
+      const label = (m.display_name || m.full_name || '').trim();
       if (label) memberNameMap.set(m.user_id, label);
     }
   }
   for (const b of data.balances || []) {
     if (b.user_id && !memberNameMap.has(b.user_id)) {
-      const label = (b.full_name || b.email || '').trim();
+      const label = (b.full_name || '').trim();
       if (label) memberNameMap.set(b.user_id, label);
     }
   }
@@ -420,7 +420,7 @@ export function buildNormalizedStatement(data: StatementData): NormalizedStateme
         const net = Number(b.net_balance) || 0;
         return {
           isFamily: false,
-          name: (b.full_name || memberNameMap.get(b.user_id) || b.email || 'Member').trim(),
+          name: (b.full_name || memberNameMap.get(b.user_id) || 'Member').trim(),
           memberCount: 1,
           totalPaid: Number(b.total_paid) || 0,
           totalOwed: Number(b.total_owed) || 0,
@@ -1236,4 +1236,244 @@ export function generateGroupTextReport(data: StatementData): string {
   }
 
   return lines.join('\n').trim();
+}
+
+export type StatementXlsxStyleId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+
+export interface StatementXlsxCell {
+  value: string | number | null | undefined;
+  style?: StatementXlsxStyleId;
+  formula?: string;
+}
+
+export interface StatementXlsxSheet {
+  name: string;
+  rows: Array<Array<string | number | StatementXlsxCell>>;
+  merges?: Array<{ sCol: number; sRow: number; eCol: number; eRow: number }>;
+}
+
+function roundMoneyNum(value: number): number {
+  return Math.round((Number.isFinite(value) ? value : 0) * 100) / 100;
+}
+
+/**
+ * Builds structured multi-tab worksheet data (Summary & Balances, Expenses, Settlements)
+ * for generating an ECMA-376 OOXML .xlsx workbook with real Excel numeric cells and SUM formulas.
+ */
+export function buildStatementXlsxSheets(data: StatementData): StatementXlsxSheet[] {
+  const s = buildNormalizedStatement(data);
+
+  const summaryRows: Array<Array<string | number | StatementXlsxCell>> = [];
+  const summaryMerges: Array<{ sCol: number; sRow: number; eCol: number; eRow: number }> = [];
+
+  const pushBanner = (title: string, colSpan: number) => {
+    const r = summaryRows.length;
+    const row: Array<StatementXlsxCell> = [{ value: title, style: 1 }];
+    for (let i = 1; i < colSpan; i += 1) row.push({ value: '', style: 1 });
+    summaryRows.push(row);
+    summaryMerges.push({ sCol: 0, sRow: r, eCol: colSpan - 1, eRow: r });
+  };
+
+  const pushSection = (title: string, colSpan: number) => {
+    const r = summaryRows.length;
+    const row: Array<StatementXlsxCell> = [{ value: title, style: 2 }];
+    for (let i = 1; i < colSpan; i += 1) row.push({ value: '', style: 2 });
+    summaryRows.push(row);
+    summaryMerges.push({ sCol: 0, sRow: r, eCol: colSpan - 1, eRow: r });
+  };
+
+  const headerRow = (cols: string[]) =>
+    cols.map((label): StatementXlsxCell => ({ value: label, style: 3 }));
+
+  pushBanner(`FairShare Expense & Settlement Report — ${s.groupName}`, 7);
+  summaryRows.push([
+    { value: 'Group Type', style: 8 },
+    { value: s.groupType, style: 4 },
+    { value: 'Currency', style: 8 },
+    { value: s.currency, style: 4 },
+    { value: 'Exported Date', style: 8 },
+    { value: s.exportedDate, style: 4 },
+    { value: `${s.expenseRows.length} Expenses / ${s.settlementRows.length} Settlements`, style: 4 },
+  ]);
+  summaryRows.push([
+    { value: 'Grouping Filter', style: 8 },
+    { value: s.groupingLabel, style: 4 },
+    { value: 'Debt Calculation', style: 8 },
+    { value: s.debtModeLabel, style: 4 },
+    { value: 'Total Group Spend', style: 8 },
+    { value: roundMoneyNum(s.totalExpense), style: 5 },
+    { value: `Settled: ${formatStatementMoney(s.totalSettled, s.currency)}`, style: 4 },
+  ]);
+  summaryRows.push([]);
+
+  if (s.categoryBreakdown.length > 0) {
+    pushSection('Where Money Was Spent — By Category', 4);
+    summaryRows.push(headerRow(['Category', 'Expenses Count', `Total Spent (${s.currency})`, 'Share (%)']));
+    for (const c of s.categoryBreakdown) {
+      summaryRows.push([
+        { value: c.category, style: 4 },
+        { value: c.count, style: 9 },
+        { value: roundMoneyNum(c.total), style: 5 },
+        { value: roundMoneyNum(c.percent), style: 5 },
+      ]);
+    }
+    summaryRows.push([]);
+  }
+
+  if (s.locationBreakdown.length > 0) {
+    pushSection('Where Money Was Spent — Tagged Locations', 3);
+    summaryRows.push(headerRow(['Location (Where Spent)', 'Expenses Count', `Total Spent (${s.currency})`]));
+    for (const loc of s.locationBreakdown) {
+      summaryRows.push([
+        { value: loc.location, style: 4 },
+        { value: loc.count, style: 9 },
+        { value: roundMoneyNum(loc.total), style: 5 },
+      ]);
+    }
+    summaryRows.push([]);
+  }
+
+  if (s.balanceRows.length > 0) {
+    pushSection(s.useFamilyView ? 'Family & Member Balances' : 'Member Balances', 7);
+    summaryRows.push(
+      headerRow([
+        'Name',
+        'Type',
+        'Member Breakdown',
+        `Total Paid (${s.currency})`,
+        `Fair Share (${s.currency})`,
+        `Net Balance (${s.currency})`,
+        'Status',
+      ]),
+    );
+    for (const b of s.balanceRows) {
+      const netStyle: StatementXlsxStyleId =
+        b.netBalance > 0.005 ? 6 : b.netBalance < -0.005 ? 7 : 5;
+      summaryRows.push([
+        { value: b.name, style: 8 },
+        { value: b.isFamily ? `Family (${b.memberCount})` : 'Individual', style: 4 },
+        { value: b.breakdownText || '—', style: 4 },
+        { value: roundMoneyNum(b.totalPaid), style: 5 },
+        { value: roundMoneyNum(b.totalOwed), style: 5 },
+        { value: roundMoneyNum(b.netBalance), style: netStyle },
+        { value: b.statusLabel, style: 4 },
+      ]);
+    }
+    summaryRows.push([]);
+  }
+
+  pushSection(`Who Should Pay Whom (${s.groupingLabel} • ${s.simplifyDebts ? 'Simplified' : 'Direct'})`, 4);
+  summaryRows.push(headerRow(['From (Payer)', 'To (Receiver)', 'Member Breakdown', `Amount Due (${s.currency})`]));
+  if (s.debtRows.length === 0) {
+    summaryRows.push([
+      { value: 'All settled up — no pending payments.', style: 4 },
+      { value: '—', style: 4 },
+      { value: '—', style: 4 },
+      { value: 0, style: 6 },
+    ]);
+  } else {
+    for (const d of s.debtRows) {
+      summaryRows.push([
+        { value: d.fromName, style: 8 },
+        { value: d.toName, style: 8 },
+        { value: d.breakdownText || '—', style: 4 },
+        { value: roundMoneyNum(d.amount), style: 5 },
+      ]);
+    }
+  }
+
+  // Tab 2: Itemized Expenses
+  const expenseSheetRows: Array<Array<string | number | StatementXlsxCell>> = [
+    [
+      { value: `Itemized Expenses — ${s.groupName}`, style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+    ],
+    headerRow(['Date', 'Title', 'Category', 'Where Spent', 'Paid By', 'Split Type', `Amount (${s.currency})`, 'Currency']),
+  ];
+  if (s.expenseRows.length === 0) {
+    expenseSheetRows.push([{ value: 'No expenses recorded yet.', style: 4 }]);
+  } else {
+    for (const e of s.expenseRows) {
+      expenseSheetRows.push([
+        { value: e.date, style: 4 },
+        { value: e.title, style: 4 },
+        { value: e.category, style: 4 },
+        { value: e.location, style: 4 },
+        { value: e.paidByDisplay, style: 4 },
+        { value: e.splitType, style: 4 },
+        { value: roundMoneyNum(e.amount), style: 5 },
+        { value: s.currency, style: 4 },
+      ]);
+    }
+    const lastExpRow = 2 + s.expenseRows.length;
+    expenseSheetRows.push([
+      { value: 'TOTAL', style: 8 },
+      { value: `${s.expenseRows.length} expenses`, style: 8 },
+      { value: '', style: 8 },
+      { value: '', style: 8 },
+      { value: '', style: 8 },
+      { value: '', style: 8 },
+      { value: roundMoneyNum(s.totalExpense), formula: `SUM(G3:G${lastExpRow})`, style: 6 },
+      { value: s.currency, style: 8 },
+    ]);
+  }
+
+  // Tab 3: Settlement History
+  const settlementSheetRows: Array<Array<string | number | StatementXlsxCell>> = [
+    [
+      { value: `Recorded Settlements — ${s.groupName}`, style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+      { value: '', style: 1 },
+    ],
+    headerRow(['Date', 'From', 'Settled By / Payer', 'To', 'Family / Leg Breakdown', 'Note', `Amount (${s.currency})`]),
+  ];
+  if (s.settlementRows.length === 0) {
+    settlementSheetRows.push([{ value: 'No settlements recorded yet.', style: 4 }]);
+  } else {
+    for (const st of s.settlementRows) {
+      settlementSheetRows.push([
+        { value: st.date, style: 4 },
+        { value: st.fromLabel, style: 4 },
+        { value: st.paidByLabel || st.fromLabel, style: 4 },
+        { value: st.toLabel, style: 4 },
+        { value: st.breakdownText || '—', style: 4 },
+        { value: st.note, style: 4 },
+        { value: roundMoneyNum(st.amount), style: 6 },
+      ]);
+    }
+    const lastSettleRow = 2 + s.settlementRows.length;
+    settlementSheetRows.push([
+      { value: 'TOTAL SETTLED', style: 8 },
+      { value: `${s.settlementRows.length} settlements`, style: 8 },
+      { value: '', style: 8 },
+      { value: '', style: 8 },
+      { value: '', style: 8 },
+      { value: '', style: 8 },
+      { value: roundMoneyNum(s.totalSettled), formula: `SUM(G3:G${lastSettleRow})`, style: 6 },
+    ]);
+  }
+
+  return [
+    { name: 'Summary & Balances', rows: summaryRows, merges: summaryMerges },
+    {
+      name: 'Expenses',
+      rows: expenseSheetRows,
+      merges: [{ sCol: 0, sRow: 0, eCol: 7, eRow: 0 }],
+    },
+    {
+      name: 'Settlements',
+      rows: settlementSheetRows,
+      merges: [{ sCol: 0, sRow: 0, eCol: 6, eRow: 0 }],
+    },
+  ];
 }

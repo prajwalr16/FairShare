@@ -53,7 +53,7 @@ function money(value: number, currency: string) {
 }
 
 function displayName(member: GroupMember) {
-  return member.full_name?.trim() || member.email || 'Member';
+  return member.display_name?.trim() || member.full_name?.trim() || 'Member';
 }
 
 function roundTo2(value: number) {
@@ -332,7 +332,7 @@ export default function EditExpenseScreen() {
     [members, payerId]
   );
 
-  const payerName = payer?.full_name?.trim() || payer?.email || 'Select member';
+  const payerName = payer?.display_name?.trim() || payer?.full_name?.trim() || 'Select member';
 
   const effectiveInputs = useMemo(() => {
     const byId = new Map(splitInputs.map((input) => [input.userId, input.value]));
@@ -686,12 +686,12 @@ export default function EditExpenseScreen() {
                     </View>
                     <View style={styles.memberAvatar}>
                       <Text style={styles.memberAvatarText}>
-                        {(member.full_name?.trim() || member.email || 'M').charAt(0).toUpperCase()}
+                        {displayName(member).charAt(0).toUpperCase()}
                       </Text>
                     </View>
                     <View style={styles.memberInfo}>
                       <Text style={styles.memberName} numberOfLines={1}>
-                        {member.full_name?.trim() || member.email || 'Member'}
+                        {displayName(member)}
                       </Text>
                       {selected ? (
                         splitType === 'Equal' ? (
@@ -854,13 +854,9 @@ export default function EditExpenseScreen() {
                         <Text style={styles.memberName} numberOfLines={1}>
                           {displayName(member)}
                         </Text>
-                        <Text style={styles.memberMeta}>
-                          {userId === currentUserId
-                            ? 'You'
-                            : member.role === 'owner'
-                              ? 'Owner'
-                              : 'Member'}
-                        </Text>
+                        {userId === currentUserId ? (
+                          <Text style={styles.memberMeta}>You</Text>
+                        ) : null}
                       </View>
 
                       {selected ? (

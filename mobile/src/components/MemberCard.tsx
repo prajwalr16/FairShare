@@ -6,6 +6,7 @@ import {
   Pressable,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import type { FamilyColorTheme } from '../utils/familyBalances';
 
 type Member = {
   id?: string;
@@ -22,7 +23,7 @@ type Props = {
   member: Member;
   isOwner?: boolean;
   onRemove?: () => void;
-  familyBadge?: { name: string; isHead?: boolean } | null;
+  familyBadge?: { name: string; isHead?: boolean; color?: FamilyColorTheme } | null;
 };
 
 export default function MemberCard({
@@ -35,14 +36,11 @@ export default function MemberCard({
   const name =
     member.display_name?.trim() || member.full_name?.trim() || '';
 
-  const email =
-    member.email?.trim() || 'Unknown email';
-
   const pending =
     member.status === 'pending';
 
   const displayName =
-    name || (isOwner ? 'You' : email);
+    name || (isOwner ? 'You' : pending ? 'Invited Member' : 'Member');
 
   const initials = displayName
     .split(/\s+/)
@@ -81,26 +79,32 @@ export default function MemberCard({
                       ? 'Viewer'
                       : 'Member'}
           </Text>
-
-          {!isPlaceholder && pending && name ? (
-            <Text
-              style={styles.email}
-              numberOfLines={1}
-            >
-              {email}
-            </Text>
-          ) : null}
         </View>
 
         {familyBadge ? (
           <View style={styles.familyBadgeRow}>
-            <View style={[styles.familyBadgePill, familyBadge.isHead && styles.familyBadgeHead]}>
+            <View
+              style={[
+                styles.familyBadgePill,
+                familyBadge.color
+                  ? {
+                      backgroundColor: familyBadge.color.bg,
+                      borderColor: familyBadge.color.border,
+                    }
+                  : null,
+              ]}
+            >
               <Ionicons
                 name={familyBadge.isHead ? 'star' : 'home-outline'}
                 size={11}
-                color={familyBadge.isHead ? '#F59E0B' : '#A855F7'}
+                color={familyBadge.color?.accent || '#A855F7'}
               />
-              <Text style={[styles.familyBadgeText, familyBadge.isHead && styles.familyBadgeHeadText]}>
+              <Text
+                style={[
+                  styles.familyBadgeText,
+                  familyBadge.color ? { color: familyBadge.color.text } : null,
+                ]}
+              >
                 {familyBadge.name}{familyBadge.isHead ? ' • Head' : ''}
               </Text>
             </View>

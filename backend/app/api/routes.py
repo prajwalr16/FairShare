@@ -5,12 +5,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db, get_read_db
 from ..core.rate_limit import limiter
 from ..core.security import CurrentUser, ensure_user, get_current_user, set_database_user_context
+from ..models import GroupMember, User
 from ..repositories.settlement_repository import list_settlements
 from ..schemas.balance import BalanceResponse
 from ..schemas.expense import ExpenseCreate, ExpenseDetails, ExpenseSummary, SUPPORTED_EXPENSE_CATEGORIES
@@ -184,7 +185,7 @@ def batch_members_route(group_id: UUID, payload: MemberBatchCreate, user=Depends
 
 @router.get("/groups/{group_id}/members/unclaimed", response_model=list[UnclaimedMemberResponse])
 def unclaimed_members_route(group_id: UUID, user: CurrentUser = Depends(get_current_user), session: Session = Depends(get_read_db)):
-    return get_unclaimed_members(session, group_id)
+    return get_unclaimed_members(session, group_id, caller_email=user.email)
 
 
 @router.post("/groups/{group_id}/members/accept")
@@ -214,7 +215,7 @@ def expenses(group_id: UUID, limit: int | None = Query(default=None, ge=1, le=20
 @limiter.limit("60/minute")
 def create_expense_route(request: Request, group_id: UUID, payload: ExpenseCreate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
     exp = create_expense(session, group_id, payload.title, payload.amount, payload.paid_by, payload.split_type, payload.category, payload.splits, user, payload.location_name, payload.journey_stop_id, payload.latitude, payload.longitude, payload.expense_date)
-    notify_group_expense(session, group_id, exp.paid_by, user.full_name or user.email, exp.title, exp.amount)
+    notify_group_expense(session, group_id, exp.paid_by, user.full_name or "Member", exp.title, exp.amount)
     return exp
 
 
@@ -254,7 +255,7 @@ def settlements(group_id: UUID, limit: int | None = Query(default=None, ge=1, le
 @limiter.limit("60/minute")
 def record_settlement_route(request: Request, group_id: UUID, payload: SettlementCreate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
     st = create_settlement(session, group_id, payload.from_user_id, payload.to_user_id, payload.amount, payload.note, user.id)
-    notify_settlement(session, group_id, payload.from_user_id, user.full_name or user.email, payload.to_user_id, payload.amount)
+    notify_settlement(session, group_id, payload.from_user_id, user.full_name or "Member", payload.to_user_id, payload.amount)
     return st
 
 
@@ -278,7 +279,7 @@ def record_family_settlement_route(request: Request, group_id: UUID, payload: Fa
             session,
             group_id,
             row.paid_by_user_id or row.from_user_id,
-            getattr(row, "paid_by_name", None) or user.full_name or user.email,
+            getattr(row, "paid_by_name", None) or user.full_name or "Member",
             row.to_user_id,
             row.amount,
         )
@@ -442,14 +443,17 @@ def update_checklist_item_route(
     )
     assigned_name = None
     if item.assigned_to:
-        m = session.scalar(
-            select(GroupMember).where(
+        row = session.execute(
+            select(GroupMember, User)
+            .outerjoin(User, User.id == GroupMember.user_id)
+            .where(
                 GroupMember.group_id == group_id,
                 GroupMember.user_id == item.assigned_to,
             )
-        )
-        if m:
-            assigned_name = m.display_name or m.email
+        ).first()
+        if row:
+            m, assigned_user = row
+            assigned_name = m.display_name or (assigned_user.full_name if assigned_user else None) or "Member"
 
     return ChecklistItemOut(
         id=item.id,

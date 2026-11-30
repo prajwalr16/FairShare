@@ -374,7 +374,7 @@ def batch_add_members(
             "id": member.id,
             "group_id": member.group_id,
             "user_id": member.user_id,
-            "email": member.email,
+            "email": None,
             "full_name": clean_name,
             "role": member.role,
             "status": member.status,
@@ -390,6 +390,7 @@ def batch_add_members(
 def get_unclaimed_members(
     session: Session,
     group_id: UUID,
+    caller_email: str | None = None,
 ) -> list[dict]:
     group = session.get(Group, group_id)
     if group is None:
@@ -404,12 +405,21 @@ def get_unclaimed_members(
         .order_by(GroupMember.created_at.asc())
     ).all()
 
+    normalized_caller_email = normalize_email(caller_email) if caller_email else None
     return [
         {
             "id": m.id,
             "group_id": m.group_id,
             "display_name": m.display_name or "Guest",
-            "email": m.email if not m.email.endswith("@fairshare.local") else None,
+            "email": (
+                m.email
+                if (
+                    normalized_caller_email
+                    and not m.email.endswith("@fairshare.local")
+                    and normalize_email(m.email) == normalized_caller_email
+                )
+                else None
+            ),
             "created_at": m.created_at,
         }
         for m in placeholders

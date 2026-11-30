@@ -26,7 +26,7 @@ import {
 import { formatCurrency } from '../../utils/currency';
 
 function nameOf(member?: GroupMember | null) {
-  return member?.full_name?.trim() || member?.email?.trim() || 'Member';
+  return member?.display_name?.trim() || member?.full_name?.trim() || 'Member';
 }
 
 function dateTime(value: string) {

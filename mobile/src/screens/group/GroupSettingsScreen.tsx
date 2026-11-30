@@ -481,7 +481,7 @@ export default function GroupSettingsScreen() {
                   ) : roleMembers.length ? (
                     roleMembers.map((member) => {
                       const isMemberOwner = member.role === 'owner';
-                      const displayName = member.full_name?.trim() || member.email || 'Member';
+                      const displayName = member.display_name?.trim() || member.full_name?.trim() || 'Member';
                       const roleLabel = isMemberOwner
                         ? 'Owner'
                         : member.role === 'admin'
@@ -501,9 +501,6 @@ export default function GroupSettingsScreen() {
                           <View style={styles.roleMemberInfo}>
                             <Text style={styles.roleMemberName} numberOfLines={1}>
                               {displayName}
-                            </Text>
-                            <Text style={styles.roleMemberEmail} numberOfLines={1}>
-                              {member.email || ''}
                             </Text>
                           </View>
 
@@ -667,7 +664,7 @@ export default function GroupSettingsScreen() {
             <Pressable style={styles.pickerCard} onPress={() => undefined}>
               <View style={styles.modalHandle} />
               <Text style={styles.pickerTitle}>
-                {selectedRoleMember?.full_name?.trim() || selectedRoleMember?.email || 'Member'}
+                {selectedRoleMember?.display_name?.trim() || selectedRoleMember?.full_name?.trim() || 'Member'}
               </Text>
               <Text style={styles.roleModalSubtitle}>
                 {selectedRoleOption?.description || 'Choose this member’s access level.'}

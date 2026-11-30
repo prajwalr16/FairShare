@@ -37,7 +37,7 @@ export default function AssignMemberModal({
     onClose();
   };
 
-  const displayName = (m: GroupMember) => m.full_name?.trim() || m.email || 'Member';
+  const displayName = (m: GroupMember) => m.display_name?.trim() || m.full_name?.trim() || 'Member';
 
   const isAssignedToMe = item.assigned_to === currentUserId;
 
@@ -119,11 +119,6 @@ export default function AssignMemberModal({
                     <Text style={[styles.memberName, isSelected && styles.memberNameSelected]}>
                       {name}
                     </Text>
-                    {member.email ? (
-                      <Text style={styles.memberEmail} numberOfLines={1}>
-                        {member.email}
-                      </Text>
-                    ) : null}
                   </View>
 
                   {isSelected ? (

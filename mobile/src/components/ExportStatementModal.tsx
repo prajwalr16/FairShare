@@ -214,7 +214,7 @@ export function ExportStatementModal({
         void hapticSuccess();
         setFeedback(
           Platform.OS === 'web'
-            ? 'Excel statement (.xls) downloaded!'
+            ? 'Excel workbook (.xlsx) downloaded!'
             : 'Statement ready in share sheet!',
         );
         setTimeout(() => {
@@ -396,10 +396,10 @@ export function ExportStatementModal({
                 </View>
                 <View style={styles.optionTextContainer}>
                   <Text style={styles.optionTitle}>
-                    {Platform.OS === 'web' ? 'Download Excel Workbook (.xls)' : 'Share Excel-Ready Report'}
+                    {Platform.OS === 'web' ? 'Download Excel Workbook (.xlsx)' : 'Share Excel-Ready Report'}
                   </Text>
                   <Text style={styles.optionDescription}>
-                    Styled tables for Microsoft Excel &amp; Google Sheets with category spend, locations &amp; balances
+                    Multi-tab OOXML Excel (.xlsx) with Summary, Who Owes Whom, Locations &amp; Expenses
                   </Text>
                 </View>
                 {activeAction === 'excel' ? (

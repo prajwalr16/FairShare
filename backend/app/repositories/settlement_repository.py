@@ -17,7 +17,7 @@ def _enrich_settlements(session: Session, settlements: list[Settlement]) -> list
         | {s.paid_by_user_id for s in settlements if s.paid_by_user_id}
     )
     users = session.scalars(select(User).where(User.id.in_(user_ids))).all()
-    user_map = {u.id: (u.full_name or u.email or "Member") for u in users}
+    user_map = {u.id: (u.full_name or "Member") for u in users}
     for s in settlements:
         s.from_name = user_map.get(s.from_user_id, "Member")
         s.to_name = user_map.get(s.to_user_id, "Member")
