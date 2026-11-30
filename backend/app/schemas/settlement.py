@@ -26,6 +26,11 @@ class SettlementResponse(APIModel):
     to_user_id: UUID
     amount: Decimal
     note: str | None
+    settlement_batch_id: UUID | None = None
+    paid_by_user_id: UUID | None = None
+    paid_by_name: str | None = None
+    family_from_name: str | None = None
+    family_to_name: str | None = None
     created_by: UUID | None
     created_at: datetime
     updated_at: datetime | None = None

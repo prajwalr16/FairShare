@@ -10,6 +10,11 @@ export type GroupSettlement = {
   to_user_id: string;
   amount: number | string;
   note: string | null;
+  settlement_batch_id?: string | null;
+  paid_by_user_id?: string | null;
+  paid_by_name?: string | null;
+  family_from_name?: string | null;
+  family_to_name?: string | null;
   created_by: string | null;
   created_at: string;
   updated_at?: string | null;

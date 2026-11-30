@@ -41,7 +41,24 @@ import {
 } from '../../services/groupService';
 import { getGroupExpenses } from '../../services/expenseService';
 import { getGroupFinancialSummary } from '../../services/financialService';
+import {
+  createGroupFamily,
+  deleteGroupFamily,
+  deleteSettlementBatch,
+  FamilyBalance,
+  FamilyDebt,
+  FamilyMutationPayload,
+  GroupFamily,
+  recordFamilySettlement,
+  updateGroupFamily,
+} from '../../services/familyService';
 import { recordSettlement, GroupSettlement } from '../../services/settlementService';
+import { ManageFamilyModal } from '../../components/ManageFamilyModal';
+import {
+  formatFamilyBreakdownSummary,
+  groupActivitySettlements,
+  GroupedSettlementCard,
+} from '../../utils/familyBalances';
 import { formatCurrency } from '../../utils/currency';
 import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_ICONS, ExpenseCategory } from '../../constants/expenseCategories';
 import { getCachedTrip, getTrip, Trip } from '../../services/tripService';
@@ -147,6 +164,19 @@ export default function GroupDetailsScreen() {
   const [expenses, setExpenses] = useState<any[]>([]);
   const [balances, setBalances] = useState<GroupBalance[]>([]);
   const [debts, setDebts] = useState<{ simplified: Debt[]; direct: Debt[] }>({ simplified: [], direct: [] });
+  const [families, setFamilies] = useState<GroupFamily[]>([]);
+  const [familyBalances, setFamilyBalances] = useState<FamilyBalance[]>([]);
+  const [familyDebts, setFamilyDebts] = useState<{ simplified: FamilyDebt[]; direct: FamilyDebt[] }>({
+    simplified: [],
+    direct: [],
+  });
+  const [groupByFamily, setGroupByFamily] = useState(true);
+  const [expandedFamilyBalances, setExpandedFamilyBalances] = useState<Record<string, boolean>>({});
+  const [showManageFamily, setShowManageFamily] = useState(false);
+  const [editingFamily, setEditingFamily] = useState<GroupFamily | null>(null);
+  const [selectedFamilyDebt, setSelectedFamilyDebt] = useState<FamilyDebt | null>(null);
+  const [selectedBatchCard, setSelectedBatchCard] = useState<GroupedSettlementCard<GroupSettlement> | null>(null);
+  const [deletingBatch, setDeletingBatch] = useState(false);
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [activityExpenses, setActivityExpenses] = useState<any[]>([]);
   const [settlements, setSettlements] = useState<GroupSettlement[]>([]);
@@ -239,6 +269,12 @@ export default function GroupDetailsScreen() {
     if (isAbortError(result.error) || controller.signal.aborted || !result.data) return;
     setBalances(result.data.balances || []);
     setDebts({ simplified: result.data.simplified || [], direct: result.data.direct || [] });
+    setFamilies(result.data.families || []);
+    setFamilyBalances(result.data.family_balances || []);
+    setFamilyDebts({
+      simplified: result.data.family_simplified || [],
+      direct: result.data.family_direct || [],
+    });
     loadedTabsRef.current.add('Balances');
   }, [groupId]);
 
@@ -307,12 +343,12 @@ export default function GroupDetailsScreen() {
       loadOverview(true);
       void loadTrip(false);
       void loadMembers(false);
+      void loadFinancial(true);
 
       // Invalidate tabs cache so subsequent tab navigation fetches fresh data
       loadedTabsRef.current.clear();
 
       if (tab === 'Expenses') void loadExpenses(true);
-      else if (tab === 'Balances') void loadFinancial(true);
       else if (tab === 'Activity') void loadActivity(true);
 
       supabase.auth.getSession().then(({ data }) => {
@@ -369,7 +405,7 @@ export default function GroupDetailsScreen() {
     invalidateGroupOverview(groupId);
     await loadOverview(true);
     if (tab === 'Expenses') await loadExpenses(true);
-    if (tab === 'Balances') await loadFinancial(true);
+    if (tab === 'Balances' || tab === 'Overview' || tab === 'Members') await loadFinancial(true);
     if (tab === 'Members') await loadMembers(true);
     if (tab === 'Activity') await loadActivity(true);
   }, [groupId, loadActivity, loadExpenses, loadFinancial, loadMembers, loadOverview, tab]);
@@ -455,16 +491,53 @@ export default function GroupDetailsScreen() {
   }, [expenses, paidByFilter, expenseCategory, expenseSearchQuery, memberMap]);
 
   const currentBalance = overview?.current_user_balance || null;
+  const useFamilyView = families.length > 0 && groupByFamily;
   const visibleDebts: Debt[] = tab === 'Overview'
     ? overview?.top_debts || []
     : simplifyDebts
       ? debts.simplified
       : debts.direct;
+  const visibleFamilyDebts: FamilyDebt[] = useMemo(() => {
+    const list = simplifyDebts ? familyDebts.simplified : familyDebts.direct;
+    return tab === 'Overview' ? list.slice(0, 4) : list;
+  }, [familyDebts.direct, familyDebts.simplified, simplifyDebts, tab]);
+
+  const memberFamilyBadgeMap = useMemo(() => {
+    const map = new Map<string, { name: string; isHead: boolean; family: GroupFamily }>();
+    for (const fam of families) {
+      for (const fm of fam.members) {
+        map.set(fm.user_id, {
+          name: fam.name,
+          isHead: Boolean(fam.head_user_id && fm.user_id === fam.head_user_id),
+          family: fam,
+        });
+      }
+    }
+    return map;
+  }, [families]);
+
+  const toggleFamilyBalanceExpanded = (entityId: string) => {
+    void hapticSelection();
+    setExpandedFamilyBalances((prev) => ({
+      ...prev,
+      [entityId]: !prev[entityId],
+    }));
+  };
 
   const openSettlement = (debt: Debt) => {
     hapticMedium();
+    setSelectedFamilyDebt(null);
     setSelectedDebt(debt);
     setSettleAmount(Number(debt.amount).toFixed(2));
+    setSettleNote('');
+    setShowSettle(true);
+  };
+
+  const openFamilySettlement = (fd: FamilyDebt) => {
+    hapticMedium();
+    setSelectedDebt(null);
+    setSelectedFamilyDebt(fd);
+    setSettleAmount(Number(fd.amount).toFixed(2));
     setSettleNote('');
     setShowSettle(true);
   };
@@ -473,6 +546,7 @@ export default function GroupDetailsScreen() {
     if (settling) return;
     setShowSettle(false);
     setSelectedDebt(null);
+    setSelectedFamilyDebt(null);
     setSettleAmount('');
     setSettleNote('');
   };
@@ -535,6 +609,101 @@ export default function GroupDetailsScreen() {
     ]);
   };
 
+  const submitFamilySettlementWithValues = async (payload: {
+    payerUserId: string;
+    amount: number;
+    note: string;
+  }) => {
+    if (!groupId || !selectedFamilyDebt) return;
+    if (!Number.isFinite(payload.amount) || payload.amount <= 0) {
+      throw new Error('Please enter a valid settlement amount.');
+    }
+    if (payload.amount - Number(selectedFamilyDebt.amount) > 0.005) {
+      throw new Error(
+        `Amount cannot exceed the outstanding balance of ${money(selectedFamilyDebt.amount, currency)}.`,
+      );
+    }
+
+    setSettling(true);
+    const result = await recordFamilySettlement({
+      groupId,
+      fromFamilyId: selectedFamilyDebt.from_family_id || null,
+      fromUserId: selectedFamilyDebt.from_is_family ? null : selectedFamilyDebt.from_user_id,
+      toFamilyId: selectedFamilyDebt.to_family_id || null,
+      toUserId: selectedFamilyDebt.to_is_family ? null : selectedFamilyDebt.to_user_id,
+      payerUserId: payload.payerUserId,
+      amount: payload.amount,
+      note: payload.note,
+    });
+    setSettling(false);
+
+    if (result.error) {
+      await hapticWarning();
+      throw new Error(result.error.message || 'Unable to record family payment.');
+    }
+
+    await hapticSuccess();
+    if (result.data && result.data.length > 0) {
+      const createdIds = new Set(result.data.map((r) => r.id));
+      setSettlements((prev) => [...result.data!, ...prev.filter((s) => !createdIds.has(s.id))]);
+    }
+
+    closeSettlement();
+    loadedTabsRef.current.delete('Activity');
+    loadedTabsRef.current.delete('Balances');
+    loadedTabsRef.current.delete('Expenses');
+    invalidateGroupOverview(groupId);
+    await Promise.all([
+      loadOverview(true),
+      loadFinancial(true),
+      loadActivity(true),
+    ]);
+  };
+
+  const handleCreateFamily = async (payload: FamilyMutationPayload) => {
+    if (!groupId) return;
+    const res = await createGroupFamily(groupId, payload);
+    if (res.error) throw res.error;
+    await loadFinancial(true);
+    await loadOverview(true);
+  };
+
+  const handleUpdateFamily = async (familyId: string, payload: FamilyMutationPayload) => {
+    if (!groupId) return;
+    const res = await updateGroupFamily(groupId, familyId, payload);
+    if (res.error) throw res.error;
+    await loadFinancial(true);
+    await loadOverview(true);
+  };
+
+  const handleDeleteFamily = async (familyId: string) => {
+    if (!groupId) return;
+    const res = await deleteGroupFamily(groupId, familyId);
+    if (res.error) throw res.error;
+    await loadFinancial(true);
+    await loadOverview(true);
+  };
+
+  const handleDeleteBatchSettlement = async () => {
+    if (!groupId || !selectedBatchCard?.batchId) return;
+    setDeletingBatch(true);
+    const res = await deleteSettlementBatch(groupId, selectedBatchCard.batchId);
+    setDeletingBatch(false);
+    if (res.error) {
+      await hapticWarning();
+      Alert.alert('Unable to delete', res.error.message || 'Could not delete settlement.');
+      return;
+    }
+    await hapticSuccess();
+    const batchId = selectedBatchCard.batchId;
+    setSelectedBatchCard(null);
+    setSettlements((prev) => prev.filter((s) => s.settlement_batch_id !== batchId));
+    loadedTabsRef.current.delete('Balances');
+    loadedTabsRef.current.delete('Activity');
+    invalidateGroupOverview(groupId);
+    await Promise.all([loadOverview(true), loadFinancial(true), loadActivity(true)]);
+  };
+
   const handleAddMember = async (email: string) => {
     if (!groupId) return;
     const result = await addGroupMember(groupId, email);
@@ -588,7 +757,12 @@ export default function GroupDetailsScreen() {
 
   type ActivityTimelineItem =
     | { kind: 'expense'; id: string; timestamp: number; dateStr: string; expense: any }
-    | { kind: 'settlement'; id: string; timestamp: number; dateStr: string; settlement: GroupSettlement };
+    | { kind: 'settlement'; id: string; timestamp: number; dateStr: string; card: GroupedSettlementCard<GroupSettlement> };
+
+  const resolveMemberName = useCallback(
+    (uid: string, fallback?: string | null) => fallback || memberMap.get(uid) || 'Member',
+    [memberMap],
+  );
 
   const activityTimeline = useMemo(() => {
     const items: ActivityTimelineItem[] = [];
@@ -608,20 +782,21 @@ export default function GroupDetailsScreen() {
     }
 
     if (activityFilter === 'All' || activityFilter === 'Settlements') {
-      settlements.forEach((st) => {
-        const ts = st.created_at ? new Date(st.created_at).getTime() : 0;
+      const groupedCards = groupActivitySettlements(settlements, resolveMemberName);
+      groupedCards.forEach((card) => {
+        const ts = card.createdAt ? new Date(card.createdAt).getTime() : 0;
         items.push({
           kind: 'settlement',
-          id: st.id,
+          id: card.key,
           timestamp: Number.isNaN(ts) ? 0 : ts,
-          dateStr: st.created_at || '',
-          settlement: st,
+          dateStr: card.createdAt || '',
+          card,
         });
       });
     }
 
     return items.sort((a, b) => b.timestamp - a.timestamp);
-  }, [activityExpenses, settlements, activityFilter]);
+  }, [activityExpenses, settlements, activityFilter, resolveMemberName]);
 
   const overviewRecentActivity = useMemo(() => {
     const items: ActivityTimelineItem[] = [];
@@ -639,54 +814,69 @@ export default function GroupDetailsScreen() {
     });
 
     const recentSts = (overview?.recent_settlements && overview.recent_settlements.length > 0)
-      ? overview.recent_settlements
+      ? (overview.recent_settlements as GroupSettlement[])
       : settlements;
 
-    recentSts.forEach((st) => {
-      const ts = st.created_at ? new Date(st.created_at).getTime() : 0;
+    const groupedCards = groupActivitySettlements(recentSts, resolveMemberName);
+    groupedCards.forEach((card) => {
+      const ts = card.createdAt ? new Date(card.createdAt).getTime() : 0;
       items.push({
         kind: 'settlement',
-        id: st.id,
+        id: card.key,
         timestamp: Number.isNaN(ts) ? 0 : ts,
-        dateStr: st.created_at || '',
-        settlement: st as GroupSettlement,
+        dateStr: card.createdAt || '',
+        card,
       });
     });
 
     return items.sort((a, b) => b.timestamp - a.timestamp).slice(0, 5);
-  }, [overview?.recent_expenses, overview?.recent_settlements, settlements]);
+  }, [overview?.recent_expenses, overview?.recent_settlements, settlements, resolveMemberName]);
 
-  const renderSettlementCard = (settlement: GroupSettlement, keyPrefix = 'st') => {
-    const isPayer = settlement.from_user_id === currentUserId;
-    const isRecipient = settlement.to_user_id === currentUserId;
+  const renderGroupedSettlementCard = (
+    card: GroupedSettlementCard<GroupSettlement>,
+    keyPrefix = 'st',
+  ) => {
+    const settlement = card.primarySettlement;
+    const isPayer = card.isBatch
+      ? card.legs.some((l) => l.from_user_id === currentUserId || l.paid_by_user_id === currentUserId)
+      : settlement.from_user_id === currentUserId;
+    const isRecipient = card.isBatch
+      ? card.legs.some((l) => l.to_user_id === currentUserId)
+      : settlement.to_user_id === currentUserId;
 
-    const rawFromName = settlement.from_name || memberMap.get(settlement.from_user_id) || 'Member';
-    const rawToName = settlement.to_name || memberMap.get(settlement.to_user_id) || 'Member';
-
-    let title = `${rawFromName} paid ${rawToName}`;
-    if (isPayer && isRecipient) {
-      title = 'Self payment';
-    } else if (isPayer) {
-      title = `You paid ${rawToName}`;
-    } else if (isRecipient) {
-      title = `${rawFromName} paid you`;
+    let title = `${card.fromLabel} paid ${card.toLabel}`;
+    if (card.isBatch && card.paidByLabel) {
+      title = `${card.paidByLabel} settled ${card.fromLabel} → ${card.toLabel}`;
+    } else if (!card.isBatch) {
+      if (isPayer && isRecipient) title = 'Self payment';
+      else if (isPayer) title = `You paid ${card.toLabel}`;
+      else if (isRecipient) title = `${card.fromLabel} paid you`;
     }
 
-    const dateLabel = formatActivityDate(settlement.created_at);
+    const dateLabel = formatActivityDate(card.createdAt);
+    const batchSummary = card.isBatch
+      ? card.legs
+          .map((leg) => `${leg.from_name || resolveMemberName(leg.from_user_id)} ${money(leg.amount, currency)}`)
+          .join(' • ')
+      : '';
 
     return (
       <Pressable
-        key={`${keyPrefix}-${settlement.id}`}
+        key={`${keyPrefix}-${card.key}`}
         style={styles.settlementTimelineCard}
-        onPress={() =>
-          navigation.navigate('SettlementDetails', {
-            groupId,
-            settlementId: settlement.id,
-          })
-        }
+        onPress={() => {
+          if (card.isBatch) {
+            setSelectedBatchCard(card);
+          } else {
+            navigation.navigate('SettlementDetails', {
+              groupId,
+              settlementId: settlement.id,
+            });
+          }
+        }}
       >
-        <View style={styles.settlementIconBox}>
-          <Ionicons name="swap-horizontal" size={20} color="#10B981" />
+        <View style={[styles.settlementIconBox, card.isBatch && styles.batchSettlementIconBox]}>
+          <Ionicons name={card.isBatch ? 'home' : 'swap-horizontal'} size={20} color="#10B981" />
         </View>
         <View style={styles.flexOne}>
           <View style={styles.settlementHeaderRow}>
@@ -694,17 +884,24 @@ export default function GroupDetailsScreen() {
               {title}
             </Text>
             <View style={styles.settlementBadge}>
-              <Text style={styles.settlementBadgeText}>SETTLED</Text>
+              <Text style={styles.settlementBadgeText}>
+                {card.isBatch ? 'FAMILY SETTLED' : 'SETTLED'}
+              </Text>
             </View>
           </View>
           <View style={styles.settlementMetaRow}>
             <Text style={styles.settlementDate}>{dateLabel}</Text>
-            {Boolean(settlement.note) && (
+            {Boolean(card.note) && (
               <Text style={styles.settlementNote} numberOfLines={1}>
-                {' '}• {settlement.note}
+                {' '}• {card.note}
               </Text>
             )}
           </View>
+          {Boolean(batchSummary) && (
+            <Text style={styles.batchBreakdownMeta} numberOfLines={1}>
+              {batchSummary}
+            </Text>
+          )}
         </View>
         <View style={styles.settlementAmountBox}>
           <Text
@@ -714,12 +911,76 @@ export default function GroupDetailsScreen() {
               isPayer && styles.settlementAmountNegative,
             ]}
           >
-            {isRecipient ? `+${money(settlement.amount, currency)}` : money(settlement.amount, currency)}
+            {isRecipient ? `+${money(card.totalAmount, currency)}` : money(card.totalAmount, currency)}
           </Text>
           <Ionicons name="chevron-forward" size={13} color="#64748B" style={{ alignSelf: 'flex-end', marginTop: 3 }} />
         </View>
       </Pressable>
     );
+  };
+
+  const renderDebtCards = (emptyTitle: string) => {
+    if (useFamilyView) {
+      if (visibleFamilyDebts.length === 0) {
+        return (
+          <View style={styles.emptyCard}>
+            <Ionicons name="checkmark-circle-outline" size={30} color="#00E5FF" />
+            <Text style={styles.emptyCardTitle}>{emptyTitle}</Text>
+          </View>
+        );
+      }
+      return visibleFamilyDebts.map((fd) => {
+        const summaryText = fd.from_is_family || fd.from_members.length > 1
+          ? formatFamilyBreakdownSummary(fd.from_members, currency)
+          : '';
+        return (
+          <View key={`${fd.from_entity_id}-${fd.to_entity_id}`} style={styles.debtCard}>
+            <View style={styles.debtInfo}>
+              <View style={styles.familyDebtTitleRow}>
+                {fd.from_is_family && <Ionicons name="home" size={13} color="#C084FC" />}
+                <Text style={styles.debtNames} numberOfLines={1}>
+                  {fd.from_name} → {fd.to_name}
+                </Text>
+              </View>
+              <Text style={styles.debtAmount}>{money(fd.amount, currency)}</Text>
+              {summaryText ? (
+                <Text style={styles.debtBreakdownText} numberOfLines={2}>
+                  {summaryText}
+                </Text>
+              ) : null}
+            </View>
+            {canWriteMoney && (
+              <Pressable style={styles.smallButton} onPress={() => openFamilySettlement(fd)}>
+                <Text style={styles.smallButtonText}>Settle Up</Text>
+              </Pressable>
+            )}
+          </View>
+        );
+      });
+    }
+
+    if (visibleDebts.length === 0) {
+      return (
+        <View style={styles.emptyCard}>
+          <Ionicons name="checkmark-circle-outline" size={30} color="#00E5FF" />
+          <Text style={styles.emptyCardTitle}>{emptyTitle}</Text>
+        </View>
+      );
+    }
+
+    return visibleDebts.map((debt) => (
+      <View key={`${debt.from_user_id}-${debt.to_user_id}`} style={styles.debtCard}>
+        <View style={styles.debtInfo}>
+          <Text style={styles.debtNames}>{debt.from_name} → {debt.to_name}</Text>
+          <Text style={styles.debtAmount}>{money(debt.amount, currency)}</Text>
+        </View>
+        {canWriteMoney && (
+          <Pressable style={styles.smallButton} onPress={() => openSettlement(debt)}>
+            <Text style={styles.smallButtonText}>Settle Up</Text>
+          </Pressable>
+        )}
+      </View>
+    ));
   };
 
   if (!groupId) {
@@ -1099,8 +1360,18 @@ export default function GroupDetailsScreen() {
 
                 <View style={styles.sectionHeader}>
                   <View>
-                    <Text style={styles.sectionTitle}>You need to settle</Text>
-                    <Text style={styles.sectionSubtitle}>{visibleDebts.length} outstanding relationship{visibleDebts.length === 1 ? '' : 's'}</Text>
+                    <View style={styles.sectionTitleWithTag}>
+                      <Text style={styles.sectionTitle}>You need to settle</Text>
+                      {useFamilyView && (
+                        <View style={styles.familyModeTag}>
+                          <Ionicons name="home" size={10} color="#C084FC" />
+                          <Text style={styles.familyModeTagText}>By Family</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={styles.sectionSubtitle}>
+                      {(useFamilyView ? visibleFamilyDebts : visibleDebts).length} outstanding relationship{(useFamilyView ? visibleFamilyDebts : visibleDebts).length === 1 ? '' : 's'}
+                    </Text>
                   </View>
                   <Pressable onPress={() => setTab('Balances')}><Text style={styles.linkText}>View all</Text></Pressable>
                 </View>
@@ -1110,20 +1381,7 @@ export default function GroupDetailsScreen() {
                     <ActivityIndicator size="small" color="#00E5FF" />
                     <Text style={styles.emptyCardTitle}>Loading balances…</Text>
                   </View>
-                ) : visibleDebts.length === 0 ? (
-                  <View style={styles.emptyCard}>
-                    <Ionicons name="checkmark-circle-outline" size={30} color="#00E5FF" />
-                    <Text style={styles.emptyCardTitle}>Everyone is settled</Text>
-                  </View>
-                ) : visibleDebts.map((debt) => (
-                  <View key={`${debt.from_user_id}-${debt.to_user_id}`} style={styles.debtCard}>
-                    <View style={styles.debtInfo}>
-                      <Text style={styles.debtNames}>{debt.from_name} → {debt.to_name}</Text>
-                      <Text style={styles.debtAmount}>{money(debt.amount, currency)}</Text>
-                    </View>
-                    {canWriteMoney && <Pressable style={styles.smallButton} onPress={() => openSettlement(debt)}><Text style={styles.smallButtonText}>Settle Up</Text></Pressable>}
-                  </View>
-                ))}
+                ) : renderDebtCards('Everyone is settled')}
 
                 <View style={styles.sectionHeader}>
                   <View>
@@ -1158,7 +1416,7 @@ export default function GroupDetailsScreen() {
                       />
                     );
                   }
-                  return renderSettlementCard(item.settlement, 'overview-st');
+                  return renderGroupedSettlementCard(item.card, 'overview-st');
                 })}
               </>
             )}
@@ -1411,28 +1669,174 @@ export default function GroupDetailsScreen() {
                   <View style={styles.balanceModeText}><Text style={styles.sectionTitle}>Simplify Debts</Text><Text style={styles.sectionSubtitle}>{simplifyDebts ? 'Show the minimum set of payments' : 'Show direct payer-to-member relationships'}</Text></View>
                   <Switch value={simplifyDebts} onValueChange={setSimplifyDebts} trackColor={{ false: '#334155', true: '#00E5FF' }} thumbColor="#FFFFFF" />
                 </View>
-                <Text style={styles.sectionTitle}>Member balances</Text>
-                <View style={styles.balanceList}>
-                  {balances.map((balance) => {
-                    const net = Number(balance.net_balance);
-                    return (
-                      <View key={balance.user_id} style={styles.balanceCard}>
-                        <View style={styles.balanceIdentity}>
-                          <View style={styles.avatar}><Text style={styles.avatarText}>{(balance.full_name || balance.email || 'M').charAt(0).toUpperCase()}</Text></View>
-                          <View style={styles.flexOne}>
-                            <Text style={styles.balanceName} numberOfLines={1}>{balance.full_name || balance.email || 'Member'}</Text>
-                            <Text style={styles.balanceMeta}>Paid {money(balance.total_paid, currency)} • Share {money(balance.total_owed, currency)}</Text>
-                          </View>
+
+                {families.length > 0 ? (
+                  <View style={styles.balanceModeCard}>
+                    <View style={styles.balanceModeText}>
+                      <View style={styles.sectionTitleWithTag}>
+                        <Text style={styles.sectionTitle}>Group by Family</Text>
+                        <View style={styles.familyModeTag}>
+                          <Text style={styles.familyModeTagText}>{families.length} {families.length === 1 ? 'family' : 'families'}</Text>
                         </View>
-                        <Text style={[styles.balanceNet, net > 0.005 ? styles.positive : net < -0.005 ? styles.negative : styles.settled]}>{displayBalance(balance)}</Text>
                       </View>
-                    );
-                  })}
+                      <Text style={styles.sectionSubtitle}>
+                        {groupByFamily
+                          ? 'Combine household totals so 1 person settles for the family'
+                          : 'Viewing individual member balances'}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={groupByFamily}
+                      onValueChange={(v) => {
+                        void hapticSelection();
+                        setGroupByFamily(v);
+                      }}
+                      trackColor={{ false: '#334155', true: '#A855F7' }}
+                      thumbColor="#FFFFFF"
+                    />
+                  </View>
+                ) : (
+                  <Pressable
+                    style={styles.optionalFamilyBanner}
+                    onPress={() => {
+                      setEditingFamily(null);
+                      setShowManageFamily(true);
+                    }}
+                  >
+                    <View style={styles.optionalFamilyIcon}>
+                      <Ionicons name="home-outline" size={16} color="#C084FC" />
+                    </View>
+                    <View style={styles.flexOne}>
+                      <Text style={styles.optionalFamilyTitle}>Family trip? Group members optionally</Text>
+                      <Text style={styles.optionalFamilySubtitle}>
+                        Keep splitting per person, then combine balances per family to pay in 1 transfer.
+                      </Text>
+                    </View>
+                    <Text style={styles.optionalFamilyCta}>Setup</Text>
+                  </Pressable>
+                )}
+
+                <View style={styles.sectionHeader}>
+                  <Text style={styles.sectionTitle}>
+                    {useFamilyView ? 'Family & member balances' : 'Member balances'}
+                  </Text>
+                  {families.length > 0 && (
+                    <Pressable
+                      onPress={() => {
+                        setEditingFamily(null);
+                        setShowManageFamily(true);
+                      }}
+                    >
+                      <Text style={styles.linkText}>Manage families</Text>
+                    </Pressable>
+                  )}
                 </View>
-                <View style={styles.sectionHeader}><View><Text style={styles.sectionTitle}>Who owes whom</Text><Text style={styles.sectionSubtitle}>{visibleDebts.length} relationship{visibleDebts.length === 1 ? '' : 's'}</Text></View></View>
-                {visibleDebts.length === 0 ? <View style={styles.emptyCard}><Ionicons name="checkmark-circle-outline" size={30} color="#00E5FF" /><Text style={styles.emptyCardTitle}>No outstanding debts</Text></View> : visibleDebts.map((debt) => (
-                  <View key={`${debt.from_user_id}-${debt.to_user_id}`} style={styles.debtCard}><View style={styles.debtInfo}><Text style={styles.debtNames}>{debt.from_name} → {debt.to_name}</Text><Text style={styles.debtAmount}>{money(debt.amount, currency)}</Text></View>{canWriteMoney && <Pressable style={styles.smallButton} onPress={() => openSettlement(debt)}><Text style={styles.smallButtonText}>Settle Up</Text></Pressable>}</View>
-                ))}
+
+                <View style={styles.balanceList}>
+                  {useFamilyView ? (
+                    familyBalances.map((fb) => {
+                      const net = Number(fb.net_balance);
+                      const isExpanded = Boolean(expandedFamilyBalances[fb.entity_id]);
+                      const netText = Math.abs(net) < 0.005 ? 'Settled' : net > 0 ? `+${net.toFixed(2)}` : net.toFixed(2);
+                      return (
+                        <View key={fb.entity_id} style={[styles.balanceCard, styles.familyBalanceCard]}>
+                          <Pressable
+                            style={styles.familyBalanceHeader}
+                            onPress={() => fb.is_family && toggleFamilyBalanceExpanded(fb.entity_id)}
+                            disabled={!fb.is_family}
+                          >
+                            <View style={styles.balanceIdentity}>
+                              <View style={[styles.avatar, fb.is_family && styles.familyAvatar]}>
+                                {fb.is_family ? (
+                                  <Ionicons name="home" size={16} color="#C084FC" />
+                                ) : (
+                                  <Text style={styles.avatarText}>{(fb.name || 'M').charAt(0).toUpperCase()}</Text>
+                                )}
+                              </View>
+                              <View style={styles.flexOne}>
+                                <View style={styles.familyBalanceNameRow}>
+                                  <Text style={styles.balanceName} numberOfLines={1}>{fb.name}</Text>
+                                  {fb.is_family && (
+                                    <Text style={styles.familyMemberCount}>({fb.members.length})</Text>
+                                  )}
+                                </View>
+                                <Text style={styles.balanceMeta}>
+                                  Paid {money(fb.total_paid, currency)} • Share {money(fb.total_owed, currency)}
+                                </Text>
+                              </View>
+                            </View>
+                            <View style={styles.familyBalanceRight}>
+                              <Text style={[styles.balanceNet, net > 0.005 ? styles.positive : net < -0.005 ? styles.negative : styles.settled]}>
+                                {netText}
+                              </Text>
+                              {fb.is_family && (
+                                <Ionicons
+                                  name={isExpanded ? 'chevron-up' : 'chevron-down'}
+                                  size={14}
+                                  color="#64748B"
+                                />
+                              )}
+                            </View>
+                          </Pressable>
+
+                          {fb.is_family && isExpanded && (
+                            <View style={styles.familyNestedMembers}>
+                              {fb.members.map((m) => {
+                                const mNet = Number(m.net_balance);
+                                return (
+                                  <View key={m.user_id} style={styles.familyNestedRow}>
+                                    <View style={styles.flexOne}>
+                                      <Text style={styles.familyNestedName}>
+                                        {m.name}{m.user_id === fb.head_user_id ? ' (Head)' : ''}
+                                      </Text>
+                                      <Text style={styles.familyNestedMeta}>
+                                        Paid {money(m.total_paid, currency)} • Share {money(m.total_owed, currency)}
+                                      </Text>
+                                    </View>
+                                    <Text
+                                      style={[
+                                        styles.familyNestedNet,
+                                        mNet > 0.005 ? styles.positive : mNet < -0.005 ? styles.negative : styles.settled,
+                                      ]}
+                                    >
+                                      {Math.abs(mNet) < 0.005 ? 'Settled' : mNet > 0 ? `+${mNet.toFixed(2)}` : mNet.toFixed(2)}
+                                    </Text>
+                                  </View>
+                                );
+                              })}
+                            </View>
+                          )}
+                        </View>
+                      );
+                    })
+                  ) : (
+                    balances.map((balance) => {
+                      const net = Number(balance.net_balance);
+                      return (
+                        <View key={balance.user_id} style={styles.balanceCard}>
+                          <View style={styles.balanceIdentity}>
+                            <View style={styles.avatar}><Text style={styles.avatarText}>{(balance.full_name || balance.email || 'M').charAt(0).toUpperCase()}</Text></View>
+                            <View style={styles.flexOne}>
+                              <Text style={styles.balanceName} numberOfLines={1}>{balance.full_name || balance.email || 'Member'}</Text>
+                              <Text style={styles.balanceMeta}>Paid {money(balance.total_paid, currency)} • Share {money(balance.total_owed, currency)}</Text>
+                            </View>
+                          </View>
+                          <Text style={[styles.balanceNet, net > 0.005 ? styles.positive : net < -0.005 ? styles.negative : styles.settled]}>{displayBalance(balance)}</Text>
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+
+                <View style={styles.sectionHeader}>
+                  <View>
+                    <Text style={styles.sectionTitle}>Who owes whom</Text>
+                    <Text style={styles.sectionSubtitle}>
+                      {(useFamilyView ? visibleFamilyDebts : visibleDebts).length} relationship{(useFamilyView ? visibleFamilyDebts : visibleDebts).length === 1 ? '' : 's'}
+                    </Text>
+                  </View>
+                </View>
+                {renderDebtCards('No outstanding debts')}
               </>
             )}
 
@@ -1442,11 +1846,23 @@ export default function GroupDetailsScreen() {
                   <View><Text style={styles.sectionTitle}>Members</Text><Text style={styles.sectionSubtitle}>{members.filter((member) => member.status === 'active').length} active</Text></View>
                   <View style={styles.memberActionGroup}>
                     <Pressable
+                      style={styles.familyManageBtn}
+                      onPress={() => {
+                        setEditingFamily(null);
+                        setShowManageFamily(true);
+                      }}
+                    >
+                      <Ionicons name="home-outline" size={15} color="#C084FC" />
+                      <Text style={styles.familyManageBtnText}>
+                        {families.length > 0 ? `Families (${families.length})` : 'Families'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
                       style={styles.shareLinkButton}
                       onPress={() => void shareGroupInvite(groupId, groupName)}
                     >
                       <Ionicons name="link-outline" size={16} color="#00E5FF" />
-                      <Text style={styles.shareLinkButtonText}>Share Link</Text>
+                      <Text style={styles.shareLinkButtonText}>Share</Text>
                     </Pressable>
                     {canManageMembers && (
                       <Pressable style={styles.addButton} onPress={() => setShowAddMember(true)}>
@@ -1456,14 +1872,40 @@ export default function GroupDetailsScreen() {
                     )}
                   </View>
                 </View>
-                {members.map((member) => (
-                  <MemberCard
-                    key={member.id}
-                    member={member as any}
-                    isOwner={member.role === 'owner'}
-                    onRemove={canManageMembers && member.status === 'active' && member.role !== 'owner' && !(role === 'admin' && member.role === 'admin') ? () => handleRemoveMember(member) : undefined}
-                  />
-                ))}
+
+                {families.length > 0 && (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.familySummaryStrip}>
+                    {families.map((fam) => (
+                      <Pressable
+                        key={fam.id}
+                        style={styles.familyStripChip}
+                        onPress={() => {
+                          setEditingFamily(fam);
+                          setShowManageFamily(true);
+                        }}
+                      >
+                        <Ionicons name="home" size={12} color="#C084FC" />
+                        <Text style={styles.familyStripChipText}>
+                          {fam.name} ({fam.members.length})
+                        </Text>
+                        <Ionicons name="pencil-outline" size={11} color="#94A3B8" />
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                )}
+
+                {members.map((member) => {
+                  const badge = member.user_id ? memberFamilyBadgeMap.get(member.user_id) || null : null;
+                  return (
+                    <MemberCard
+                      key={member.id}
+                      member={member as any}
+                      isOwner={member.role === 'owner'}
+                      familyBadge={badge ? { name: badge.name, isHead: badge.isHead } : null}
+                      onRemove={canManageMembers && member.status === 'active' && member.role !== 'owner' && !(role === 'admin' && member.role === 'admin') ? () => handleRemoveMember(member) : undefined}
+                    />
+                  );
+                })}
               </>
             )}
 
@@ -1478,11 +1920,12 @@ export default function GroupDetailsScreen() {
 
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
                   {(['All', 'Expenses', 'Settlements'] as Array<'All' | 'Expenses' | 'Settlements'>).map((item) => {
+                    const groupedSettlementCount = groupActivitySettlements(settlements, resolveMemberName).length;
                     const count = item === 'All'
-                      ? activityExpenses.length + settlements.length
+                      ? activityExpenses.length + groupedSettlementCount
                       : item === 'Expenses'
                         ? activityExpenses.length
-                        : settlements.length;
+                        : groupedSettlementCount;
                     const active = activityFilter === item;
                     return (
                       <Pressable
@@ -1519,7 +1962,7 @@ export default function GroupDetailsScreen() {
                         />
                       );
                     }
-                    return renderSettlementCard(item.settlement, 'activity-st');
+                    return renderGroupedSettlementCard(item.card, 'activity-st');
                   })
                 )}
               </>
@@ -1556,11 +1999,103 @@ export default function GroupDetailsScreen() {
         visible={showSettle}
         onClose={closeSettlement}
         debt={selectedDebt}
+        familyDebt={selectedFamilyDebt}
+        familyHeadUserId={
+          selectedFamilyDebt?.from_family_id
+            ? families.find((f) => f.id === selectedFamilyDebt.from_family_id)?.head_user_id || null
+            : null
+        }
+        currentUserId={currentUserId}
         currency={currency}
         submitting={settling}
         onSubmit={submitSettlementWithValues}
+        onSubmitFamily={submitFamilySettlementWithValues}
         groupName={groupName || overview?.name}
       />
+
+      <ManageFamilyModal
+        visible={showManageFamily}
+        onClose={() => {
+          setShowManageFamily(false);
+          setEditingFamily(null);
+        }}
+        members={members}
+        families={families}
+        initialEditFamily={editingFamily}
+        canWrite={canWriteMoney}
+        onCreateFamily={handleCreateFamily}
+        onUpdateFamily={handleUpdateFamily}
+        onDeleteFamily={handleDeleteFamily}
+      />
+
+      <Modal
+        visible={Boolean(selectedBatchCard)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !deletingBatch && setSelectedBatchCard(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => !deletingBatch && setSelectedBatchCard(null)}
+          />
+          {selectedBatchCard && (
+            <View style={styles.batchModalCard}>
+              <View style={styles.batchModalHeader}>
+                <View style={styles.flexOne}>
+                  <Text style={styles.batchModalEyebrow}>FAMILY SETTLEMENT RECORD</Text>
+                  <Text style={styles.batchModalTitle}>
+                    {selectedBatchCard.fromLabel} → {selectedBatchCard.toLabel}
+                  </Text>
+                  <Text style={styles.batchModalMeta}>
+                    {selectedBatchCard.paidByLabel ? `Paid by ${selectedBatchCard.paidByLabel} • ` : ''}
+                    {formatActivityDate(selectedBatchCard.createdAt)}
+                  </Text>
+                </View>
+                <Pressable onPress={() => !deletingBatch && setSelectedBatchCard(null)} hitSlop={10}>
+                  <Ionicons name="close" size={22} color="#FFFFFF" />
+                </Pressable>
+              </View>
+
+              <Text style={styles.batchModalAmount}>
+                {money(selectedBatchCard.totalAmount, currency)}
+              </Text>
+              {Boolean(selectedBatchCard.note) && (
+                <Text style={styles.batchModalNote}>Note: {selectedBatchCard.note}</Text>
+              )}
+
+              <View style={styles.batchLegsList}>
+                {selectedBatchCard.legs.map((leg) => (
+                  <View key={leg.id} style={styles.batchLegRow}>
+                    <Text style={styles.batchLegText} numberOfLines={1}>
+                      {leg.from_name || resolveMemberName(leg.from_user_id)} → {leg.to_name || resolveMemberName(leg.to_user_id)}
+                    </Text>
+                    <Text style={styles.batchLegAmt}>{money(leg.amount, currency)}</Text>
+                  </View>
+                ))}
+              </View>
+
+              {(role === 'owner' ||
+                selectedBatchCard.primarySettlement.created_by === currentUserId) && (
+                <Pressable
+                  style={styles.batchDeleteBtn}
+                  onPress={() => void handleDeleteBatchSettlement()}
+                  disabled={deletingBatch}
+                >
+                  {deletingBatch ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <Ionicons name="trash-outline" size={16} color="#FFFFFF" />
+                      <Text style={styles.batchDeleteBtnText}>Delete Entire Family Settlement</Text>
+                    </>
+                  )}
+                </Pressable>
+              )}
+            </View>
+          )}
+        </View>
+      </Modal>
 
       <ExportStatementModal
         visible={showExportModal}
@@ -1970,4 +2505,129 @@ const styles = StyleSheet.create({
   },
   budgetGaugeFill: { height: '100%', borderRadius: 3 },
   budgetGaugeRemaining: { color: '#94A3B8', fontSize: 10.5, fontWeight: '600' },
+  sectionTitleWithTag: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  familyModeTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(168, 85, 247, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(168, 85, 247, 0.35)',
+    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  familyModeTagText: { color: '#C084FC', fontSize: 10, fontWeight: '800' },
+  familyDebtTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  debtBreakdownText: { color: '#94A3B8', fontSize: 11.5, marginTop: 4, lineHeight: 16 },
+  optionalFamilyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: 'rgba(168, 85, 247, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(168, 85, 247, 0.25)',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 14,
+  },
+  optionalFamilyIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: 'rgba(168, 85, 247, 0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optionalFamilyTitle: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' },
+  optionalFamilySubtitle: { color: '#94A3B8', fontSize: 10.5, marginTop: 2, lineHeight: 14 },
+  optionalFamilyCta: { color: '#C084FC', fontSize: 11.5, fontWeight: '900' },
+  familyBalanceCard: { flexDirection: 'column', alignItems: 'stretch' },
+  familyBalanceHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  familyAvatar: { backgroundColor: 'rgba(168, 85, 247, 0.15)', borderColor: 'rgba(168, 85, 247, 0.35)' },
+  familyBalanceNameRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  familyMemberCount: { color: '#94A3B8', fontSize: 11, fontWeight: '700' },
+  familyBalanceRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  familyNestedMembers: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255, 255, 255, 0.06)',
+    gap: 8,
+  },
+  familyNestedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingLeft: 8,
+  },
+  familyNestedName: { color: '#E2E8F0', fontSize: 12.5, fontWeight: '700' },
+  familyNestedMeta: { color: '#64748B', fontSize: 10, marginTop: 2 },
+  familyNestedNet: { fontSize: 12, fontWeight: '800', marginLeft: 10 },
+  familyManageBtn: {
+    backgroundColor: 'rgba(168, 85, 247, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(168, 85, 247, 0.35)',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  familyManageBtnText: { color: '#C084FC', fontWeight: '800', fontSize: 12 },
+  familySummaryStrip: { gap: 8, paddingBottom: 12 },
+  familyStripChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#0E1524',
+    borderWidth: 1,
+    borderColor: 'rgba(168, 85, 247, 0.3)',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+  },
+  familyStripChipText: { color: '#E2E8F0', fontSize: 12, fontWeight: '700' },
+  batchSettlementIconBox: {
+    backgroundColor: 'rgba(168, 85, 247, 0.14)',
+    borderColor: 'rgba(168, 85, 247, 0.35)',
+  },
+  batchBreakdownMeta: { color: '#94A3B8', fontSize: 10.5, marginTop: 4 },
+  batchModalCard: {
+    backgroundColor: '#0E1524',
+    margin: 18,
+    marginBottom: 28,
+    borderRadius: 22,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(168, 85, 247, 0.35)',
+  },
+  batchModalHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 10 },
+  batchModalEyebrow: { color: '#C084FC', fontSize: 9.5, fontWeight: '900', letterSpacing: 1 },
+  batchModalTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '900', marginTop: 2 },
+  batchModalMeta: { color: '#94A3B8', fontSize: 11, marginTop: 4 },
+  batchModalAmount: { color: '#10B981', fontSize: 28, fontWeight: '900', marginBottom: 4 },
+  batchModalNote: { color: '#CBD5E1', fontSize: 12, marginBottom: 12 },
+  batchLegsList: {
+    backgroundColor: '#06090F',
+    borderRadius: 12,
+    padding: 12,
+    gap: 8,
+    marginTop: 6,
+    marginBottom: 14,
+  },
+  batchLegRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  batchLegText: { color: '#E2E8F0', fontSize: 12.5, fontWeight: '600', flex: 1 },
+  batchLegAmt: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' },
+  batchDeleteBtn: {
+    backgroundColor: '#EF4444',
+    borderRadius: 13,
+    paddingVertical: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  batchDeleteBtnText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' },
 });

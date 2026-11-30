@@ -8,6 +8,7 @@ from sqlalchemy import Numeric, cast, func, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from ..models import Expense, ExpenseSplit, GroupMember, Settlement, User
+from .family_service import list_group_families
 from .permissions import get_group_and_role
 
 CENT = Decimal("0.01")
@@ -146,13 +147,67 @@ def simplify_balances(balances: list[dict]) -> list[dict]:
     return result
 
 
+def allocate_weighted(target: Decimal, weights: list[tuple[UUID, Decimal]]) -> dict[UUID, Decimal]:
+    """Distribute target amount across positive weights using largest-remainder cent rounding.
+
+    Guarantees sum(allocated.values()) == money(target) when target <= sum(weights),
+    and no individual allocation exceeds its weight.
+    """
+    target_m = money(target)
+    positive = [(uid, money(w)) for uid, w in weights if money(w) > Decimal("0.00")]
+    if target_m <= Decimal("0.00") or not positive:
+        return {}
+
+    total_w = sum((w for _, w in positive), Decimal("0.00"))
+    if total_w <= Decimal("0.00"):
+        return {}
+
+    target_cents = int((target_m * 100).to_integral_value())
+    max_total_cents = sum(int((w * 100).to_integral_value()) for _, w in positive)
+    effective_target = min(target_cents, max_total_cents)
+
+    floors: list[tuple[UUID, int, Decimal, int]] = []
+    for uid, w in positive:
+        max_c = int((w * 100).to_integral_value())
+        exact = (Decimal(effective_target) * w) / total_w
+        floor_c = min(max_c, int(exact))
+        frac = exact - Decimal(floor_c)
+        floors.append((uid, floor_c, frac, max_c))
+
+    allocated: dict[UUID, int] = {uid: floor_c for uid, floor_c, _, _ in floors}
+    remaining = effective_target - sum(allocated.values())
+
+    candidates = sorted(floors, key=lambda item: item[2], reverse=True)
+    for uid, _, _, max_c in candidates:
+        if remaining <= 0:
+            break
+        if allocated[uid] < max_c:
+            allocated[uid] += 1
+            remaining -= 1
+
+    if remaining > 0:
+        for uid, _, _, max_c in candidates:
+            if remaining <= 0:
+                break
+            give = min(remaining, max_c - allocated[uid])
+            if give > 0:
+                allocated[uid] += give
+                remaining -= give
+
+    return {
+        uid: (Decimal(cents) / Decimal(100)).quantize(CENT)
+        for uid, cents in allocated.items()
+        if cents > 0
+    }
+
+
 def _balances_from_totals(financial_totals, member_rows=None, current_user_id: UUID | None = None) -> list[dict]:
     member_meta = {}
     if member_rows:
         for member, user in member_rows:
             if member.user_id:
                 member_meta[member.user_id] = (
-                    user.full_name if user else None,
+                    member.display_name or (user.full_name if user else None),
                     user.email if user else member.email,
                     member.role,
                 )
@@ -171,7 +226,7 @@ def _balances_from_totals(financial_totals, member_rows=None, current_user_id: U
             (member_meta.get(user_id, (None, None, None))[0], member_meta.get(user_id, (None, None, None))[1], Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")),
         )
         if user_id in member_meta:
-            full_name = full_name or member_meta[user_id][0]
+            full_name = member_meta[user_id][0] or full_name
             email = email or member_meta[user_id][1]
         role = member_meta.get(user_id, (None, None, "former_member"))[2]
         balances.append({
@@ -185,6 +240,280 @@ def _balances_from_totals(financial_totals, member_rows=None, current_user_id: U
         })
     balances.sort(key=lambda item: (0 if current_user_id and item["user_id"] == current_user_id else 1, (item["full_name"] or item["email"] or "").lower()))
     return balances
+
+
+def compute_family_financials(
+    balances: list[dict],
+    pair_deltas: dict[tuple[UUID, UUID], Decimal],
+    families: list[dict],
+    current_user_id: UUID | None = None,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Aggregate member balances and debts by optional family subgroups."""
+    if not families:
+        return [], [], []
+
+    bal_by_user = {b["user_id"]: b for b in balances}
+    user_to_entity: dict[UUID, str] = {}
+    entities: dict[str, dict] = {}
+
+    for fam in families:
+        ent_id = f"family:{fam['id']}"
+        member_breakdowns: list[dict] = []
+        total_paid = Decimal("0.00")
+        total_owed = Decimal("0.00")
+        net_balance = Decimal("0.00")
+        member_ids: set[UUID] = set()
+
+        for fm in fam.get("members", []):
+            uid = fm["user_id"]
+            member_ids.add(uid)
+            user_to_entity[uid] = ent_id
+            b = bal_by_user.get(uid)
+            paid_v = money(b["total_paid"]) if b else Decimal("0.00")
+            owed_v = money(b["total_owed"]) if b else Decimal("0.00")
+            net_v = money(b["net_balance"]) if b else Decimal("0.00")
+            display = fm.get("full_name") or (b["full_name"] if b else None) or fm.get("email") or "Member"
+            total_paid = money(total_paid + paid_v)
+            total_owed = money(total_owed + owed_v)
+            net_balance = money(net_balance + net_v)
+            member_breakdowns.append({
+                "user_id": uid,
+                "name": display,
+                "total_paid": paid_v,
+                "total_owed": owed_v,
+                "net_balance": net_v,
+                "contribution_amount": None,
+            })
+
+        if not member_ids:
+            continue
+
+        head_id = fam.get("head_user_id") if fam.get("head_user_id") in member_ids else None
+        entities[ent_id] = {
+            "entity_id": ent_id,
+            "is_family": True,
+            "family_id": fam["id"],
+            "head_user_id": head_id,
+            "name": fam["name"],
+            "total_paid": total_paid,
+            "total_owed": total_owed,
+            "net_balance": net_balance,
+            "members": member_breakdowns,
+            "member_ids": member_ids,
+        }
+
+    # Include ungrouped members as standalone entities
+    for b in balances:
+        uid = b["user_id"]
+        if uid in user_to_entity:
+            continue
+        ent_id = f"user:{uid}"
+        user_to_entity[uid] = ent_id
+        name = b["full_name"] or b["email"] or "Member"
+        entities[ent_id] = {
+            "entity_id": ent_id,
+            "is_family": False,
+            "family_id": None,
+            "head_user_id": uid,
+            "name": name,
+            "total_paid": money(b["total_paid"]),
+            "total_owed": money(b["total_owed"]),
+            "net_balance": money(b["net_balance"]),
+            "members": [{
+                "user_id": uid,
+                "name": name,
+                "total_paid": money(b["total_paid"]),
+                "total_owed": money(b["total_owed"]),
+                "net_balance": money(b["net_balance"]),
+                "contribution_amount": None,
+            }],
+            "member_ids": {uid},
+        }
+
+    def _pick_representative(ent: dict, role_hint: str) -> UUID:
+        if ent.get("head_user_id") and ent["head_user_id"] in ent["member_ids"]:
+            return ent["head_user_id"]
+        if role_hint == "debtor":
+            best = min(ent["members"], key=lambda m: m["net_balance"])
+        else:
+            best = max(ent["members"], key=lambda m: m["net_balance"])
+        return best["user_id"]
+
+    def _attach_contributions(members_list: list[dict], allocs: dict[UUID, Decimal]) -> list[dict]:
+        return [
+            {
+                **m,
+                "contribution_amount": allocs.get(m["user_id"], Decimal("0.00")),
+            }
+            for m in members_list
+        ]
+
+    # 1. Family balances output
+    family_balances = sorted(
+        [
+            {
+                "entity_id": ent["entity_id"],
+                "is_family": ent["is_family"],
+                "family_id": ent["family_id"],
+                "head_user_id": ent["head_user_id"],
+                "name": ent["name"],
+                "total_paid": ent["total_paid"],
+                "total_owed": ent["total_owed"],
+                "net_balance": ent["net_balance"],
+                "members": ent["members"],
+            }
+            for ent in entities.values()
+        ],
+        key=lambda item: (
+            0 if current_user_id and any(m["user_id"] == current_user_id for m in item["members"]) else 1,
+            0 if item["is_family"] else 1,
+            item["name"].lower(),
+        ),
+    )
+
+    # 2. Family simplified debts (greedy on consolidated entity net balances)
+    creditors = [
+        {"entity_id": eid, "amount": money(max(ent["net_balance"], Decimal("0")))}
+        for eid, ent in entities.items()
+        if ent["net_balance"] > EPSILON
+    ]
+    debtors = [
+        {"entity_id": eid, "amount": money(max(-ent["net_balance"], Decimal("0")))}
+        for eid, ent in entities.items()
+        if ent["net_balance"] < -EPSILON
+    ]
+    creditors.sort(key=lambda x: x["amount"], reverse=True)
+    debtors.sort(key=lambda x: x["amount"], reverse=True)
+
+    family_simplified: list[dict] = []
+    i = j = 0
+    while i < len(debtors) and j < len(creditors):
+        edge_amt = money(min(debtors[i]["amount"], creditors[j]["amount"]))
+        if edge_amt > EPSILON:
+            from_ent = entities[debtors[i]["entity_id"]]
+            to_ent = entities[creditors[j]["entity_id"]]
+
+            from_weights = [
+                (m["user_id"], money(-m["net_balance"]))
+                for m in from_ent["members"]
+                if m["net_balance"] < -EPSILON
+            ]
+            if not from_weights:
+                from_weights = [(m["user_id"], Decimal("1.00")) for m in from_ent["members"]]
+            from_allocs = allocate_weighted(edge_amt, from_weights)
+
+            to_weights = [
+                (m["user_id"], money(m["net_balance"]))
+                for m in to_ent["members"]
+                if m["net_balance"] > EPSILON
+            ]
+            if not to_weights:
+                to_weights = [(m["user_id"], Decimal("1.00")) for m in to_ent["members"]]
+            to_allocs = allocate_weighted(edge_amt, to_weights)
+
+            family_simplified.append({
+                "from_entity_id": from_ent["entity_id"],
+                "to_entity_id": to_ent["entity_id"],
+                "from_is_family": from_ent["is_family"],
+                "to_is_family": to_ent["is_family"],
+                "from_family_id": from_ent["family_id"],
+                "to_family_id": to_ent["family_id"],
+                "from_user_id": _pick_representative(from_ent, "debtor"),
+                "to_user_id": _pick_representative(to_ent, "creditor"),
+                "from_name": from_ent["name"],
+                "to_name": to_ent["name"],
+                "amount": edge_amt,
+                "from_members": _attach_contributions(from_ent["members"], from_allocs),
+                "to_members": _attach_contributions(to_ent["members"], to_allocs),
+            })
+
+        debtors[i]["amount"] = money(debtors[i]["amount"] - edge_amt)
+        creditors[j]["amount"] = money(creditors[j]["amount"] - edge_amt)
+        if debtors[i]["amount"] <= EPSILON:
+            i += 1
+        if creditors[j]["amount"] <= EPSILON:
+            j += 1
+
+    # 3. Family direct debts (pair deltas rolled up to entities; intra-family cancelled)
+    entity_pair_deltas: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0.00"))
+    for (u, v), delta in pair_deltas.items():
+        eu = user_to_entity.get(u)
+        ev = user_to_entity.get(v)
+        if not eu or not ev or eu == ev:
+            continue
+        entity_pair_deltas[(eu, ev)] = money(entity_pair_deltas[(eu, ev)] + delta)
+
+    family_direct: list[dict] = []
+    processed_pairs: set[frozenset[str]] = set()
+    for eu, ev in list(entity_pair_deltas.keys()):
+        pair_key = frozenset({eu, ev})
+        if pair_key in processed_pairs:
+            continue
+        processed_pairs.add(pair_key)
+
+        net = money(entity_pair_deltas.get((eu, ev), Decimal("0.00")) - entity_pair_deltas.get((ev, eu), Decimal("0.00")))
+        if net > EPSILON:
+            src_id, dst_id, amt = eu, ev, net
+        elif net < -EPSILON:
+            src_id, dst_id, amt = ev, eu, money(-net)
+        else:
+            continue
+
+        from_ent = entities[src_id]
+        to_ent = entities[dst_id]
+
+        from_dir_weights: list[tuple[UUID, Decimal]] = []
+        for m in from_ent["members"]:
+            uid = m["user_id"]
+            member_net = sum(
+                (pair_deltas.get((uid, other), Decimal("0.00")) - pair_deltas.get((other, uid), Decimal("0.00")))
+                for other in to_ent["member_ids"]
+            )
+            if member_net > EPSILON:
+                from_dir_weights.append((uid, money(member_net)))
+        if not from_dir_weights:
+            from_dir_weights = [
+                (m["user_id"], money(-m["net_balance"]))
+                for m in from_ent["members"]
+                if m["net_balance"] < -EPSILON
+            ]
+        from_allocs = allocate_weighted(amt, from_dir_weights)
+
+        to_dir_weights: list[tuple[UUID, Decimal]] = []
+        for m in to_ent["members"]:
+            uid = m["user_id"]
+            member_cred = sum(
+                (pair_deltas.get((other, uid), Decimal("0.00")) - pair_deltas.get((uid, other), Decimal("0.00")))
+                for other in from_ent["member_ids"]
+            )
+            if member_cred > EPSILON:
+                to_dir_weights.append((uid, money(member_cred)))
+        if not to_dir_weights:
+            to_dir_weights = [
+                (m["user_id"], money(m["net_balance"]))
+                for m in to_ent["members"]
+                if m["net_balance"] > EPSILON
+            ]
+        to_allocs = allocate_weighted(amt, to_dir_weights)
+
+        family_direct.append({
+            "from_entity_id": src_id,
+            "to_entity_id": dst_id,
+            "from_is_family": from_ent["is_family"],
+            "to_is_family": to_ent["is_family"],
+            "from_family_id": from_ent["family_id"],
+            "to_family_id": to_ent["family_id"],
+            "from_user_id": _pick_representative(from_ent, "debtor"),
+            "to_user_id": _pick_representative(to_ent, "creditor"),
+            "from_name": from_ent["name"],
+            "to_name": to_ent["name"],
+            "amount": amt,
+            "from_members": _attach_contributions(from_ent["members"], from_allocs),
+            "to_members": _attach_contributions(to_ent["members"], to_allocs),
+        })
+
+    family_direct.sort(key=lambda item: item["amount"], reverse=True)
+    return family_balances, family_direct, family_simplified
 
 
 def compute_financial_snapshot(session: Session, group_id: UUID, current_user_id: UUID | None = None, exclude_settlement_id: UUID | None = None, check_access: bool = True) -> dict:
@@ -222,7 +551,21 @@ def compute_financial_snapshot(session: Session, group_id: UUID, current_user_id
             "amount": amount,
         })
     direct.sort(key=lambda item: item["amount"], reverse=True)
-    return {"balances": balances, "direct": direct, "simplified": simplify_balances(balances)}
+
+    families = list_group_families(session, group_id, check_access=False)
+    family_balances, family_direct, family_simplified = compute_family_financials(
+        balances, pair_deltas, families, current_user_id=current_user_id
+    )
+
+    return {
+        "balances": balances,
+        "direct": direct,
+        "simplified": simplify_balances(balances),
+        "families": families,
+        "family_balances": family_balances,
+        "family_direct": family_direct,
+        "family_simplified": family_simplified,
+    }
 
 
 def compute_group_overview_financial(session: Session, group_id: UUID, current_user_id: UUID) -> dict:

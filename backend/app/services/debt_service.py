@@ -14,4 +14,9 @@ def get_group_debts(session: Session, group_id: UUID, user_id: UUID) -> dict:
         current_user_id=user_id,
         check_access=False,
     )
-    return {"direct": snapshot["direct"], "simplified": snapshot["simplified"]}
+    return {
+        "direct": snapshot["direct"],
+        "simplified": snapshot["simplified"],
+        "family_direct": snapshot["family_direct"],
+        "family_simplified": snapshot["family_simplified"],
+    }

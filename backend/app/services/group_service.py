@@ -12,6 +12,7 @@ from ..core.security import set_database_user_context
 from ..models import Expense, ExpenseSplit, Group, GroupMember, Settlement, User
 from ..repositories.group_repository import list_groups_for_user
 from .balance_service import compute_balances, compute_group_overview_financial, money, simplify_balances
+from .family_service import remove_user_from_group_families
 from .permissions import get_group_and_role, require_permission
 
 SUPPORTED_GROUP_TYPES = {"Trip", "Home", "Friends", "Office", "Other"}
@@ -258,6 +259,11 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
                     'to_user_id', s.to_user_id,
                     'amount', s.amount,
                     'note', s.note,
+                    'settlement_batch_id', s.settlement_batch_id,
+                    'paid_by_user_id', s.paid_by_user_id,
+                    'paid_by_name', COALESCE(up.full_name, up.email),
+                    'family_from_name', s.family_from_name,
+                    'family_to_name', s.family_to_name,
                     'created_by', s.created_by,
                     'created_at', s.created_at,
                     'updated_at', s.updated_at,
@@ -273,6 +279,7 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
             ) s
             LEFT JOIN public.users uf ON uf.id = s.from_user_id
             LEFT JOIN public.users ut ON ut.id = s.to_user_id
+            LEFT JOIN public.users up ON up.id = s.paid_by_user_id
         )
         SELECT
             g.id, g.owner_id, g.name, g.type, g.currency, g.description, g.created_at,
@@ -420,6 +427,7 @@ def remove_member(session: Session, group_id: UUID, member_id: UUID, user_id: UU
     if member.user_id:
         balances = compute_balances(session, group_id); target = next((b for b in balances if b["user_id"] == member.user_id), None)
         if target and abs(target["net_balance"]) > 0.005: raise HTTPException(status_code=409, detail="This member has an outstanding balance and cannot be removed yet.")
+        remove_user_from_group_families(session, group_id, member.user_id)
     session.delete(member); session.commit()
 
 
@@ -430,6 +438,7 @@ def leave_group(session: Session, group_id: UUID, user_id: UUID) -> None:
     if current and abs(current["net_balance"]) > 0.005: raise HTTPException(status_code=409, detail="Settle your balance before leaving the group.")
     member = session.scalar(select(GroupMember).where(GroupMember.group_id == group_id, GroupMember.user_id == user_id, GroupMember.status == "active"))
     if member is None: raise HTTPException(status_code=404, detail="Membership not found.")
+    remove_user_from_group_families(session, group_id, user_id)
     session.delete(member); session.commit()
 
 
