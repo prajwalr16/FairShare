@@ -12,7 +12,7 @@ def test_single_alembic_head_and_ordered_migrations():
     config.set_main_option("script_location", str(root / "alembic"))
     scripts = ScriptDirectory.from_config(config)
 
-    assert scripts.get_heads() == ["0016_budget_notes_categories"]
+    assert scripts.get_heads() == ["0017_rebalance_and_activity"]
 
     revisions = list(scripts.walk_revisions(base="base", head="heads"))
     assert {item.revision for item in revisions} >= {
@@ -32,6 +32,7 @@ def test_single_alembic_head_and_ordered_migrations():
         "0014_rebalance_equal_splits",
         "0015_lockdown_postgrest",
         "0016_budget_notes_categories",
+        "0017_rebalance_and_activity",
     }
 
     # Keep the new migration attached to the existing linear chain.
@@ -46,6 +47,7 @@ def test_single_alembic_head_and_ordered_migrations():
     assert revision_map["0014_rebalance_equal_splits"].down_revision == "0013_member_subgroups"
     assert revision_map["0015_lockdown_postgrest"].down_revision == "0014_rebalance_equal_splits"
     assert revision_map["0016_budget_notes_categories"].down_revision == "0015_lockdown_postgrest"
+    assert revision_map["0017_rebalance_and_activity"].down_revision == "0016_budget_notes_categories"
 
 
 def test_postgres_migration_smoke_marker():

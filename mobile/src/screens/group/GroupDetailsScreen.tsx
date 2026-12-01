@@ -19,6 +19,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 
 import ExpenseCard from '../../components/ExpenseCard';
+import ExpenseActivityCard from '../../components/ExpenseActivityCard';
 import MemberCard from '../../components/MemberCard';
 import AddMemberModal from '../../components/AddMemberModal';
 import PaidByPickerModal from '../../components/PaidByPickerModal';
@@ -32,6 +33,7 @@ import { shareGroupInvite } from '../../utils/shareInvite';
 import { showAlert, showConfirm } from '../../utils/dialogs';
 import { addGroupMember, batchAddMembers, getCachedGroupMembers, getGroupMembers, GroupMember, removeGroupMemberFromGroup } from '../../services/memberService';
 import {
+  ExpenseActivityRecord,
   getCachedGroupOverview,
   getGroupHistory,
   getGroupOverview,
@@ -188,6 +190,7 @@ export default function GroupDetailsScreen() {
   const [deletingBatch, setDeletingBatch] = useState(false);
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [activityExpenses, setActivityExpenses] = useState<any[]>([]);
+  const [expenseActivities, setExpenseActivities] = useState<ExpenseActivityRecord[]>([]);
   const [settlements, setSettlements] = useState<GroupSettlement[]>([]);
   const [expandedDays, setExpandedDays] = useState<Record<number, boolean>>({});
   const [showAllDays, setShowAllDays] = useState(false);
@@ -343,6 +346,7 @@ export default function GroupDetailsScreen() {
     if (isAbortError(result.error) || controller.signal.aborted || !result.data) return;
     setActivityExpenses(result.data.expenses || []);
     setSettlements(result.data.settlements || []);
+    setExpenseActivities(result.data.activities || []);
     loadedTabsRef.current.add('Activity');
   }, [groupId]);
 
@@ -816,6 +820,7 @@ export default function GroupDetailsScreen() {
 
   type ActivityTimelineItem =
     | { kind: 'expense'; id: string; timestamp: number; dateStr: string; expense: any }
+    | { kind: 'activity'; id: string; timestamp: number; dateStr: string; activity: ExpenseActivityRecord }
     | { kind: 'settlement'; id: string; timestamp: number; dateStr: string; card: GroupedSettlementCard<GroupSettlement> };
 
   const resolveMemberName = useCallback(
@@ -823,73 +828,101 @@ export default function GroupDetailsScreen() {
     [memberMap],
   );
 
-  const activityTimeline = useMemo(() => {
-    const items: ActivityTimelineItem[] = [];
+  const buildMergedTimeline = useCallback(
+    (
+      expList: any[],
+      auditList: ExpenseActivityRecord[],
+      settlementList: GroupSettlement[],
+      filterMode: 'All' | 'Expenses' | 'Settlements',
+    ): ActivityTimelineItem[] => {
+      const items: ActivityTimelineItem[] = [];
+      const activeExpIds = new Set(expList.map((e) => e.id));
 
-    if (activityFilter === 'All' || activityFilter === 'Expenses') {
-      activityExpenses.forEach((exp) => {
-        const dateVal = exp.expense_date || exp.created_at;
-        const ts = dateVal ? new Date(dateVal).getTime() : 0;
-        items.push({
-          kind: 'expense',
-          id: exp.id,
-          timestamp: Number.isNaN(ts) ? 0 : ts,
-          dateStr: dateVal || '',
-          expense: exp,
+      if (filterMode === 'All' || filterMode === 'Expenses') {
+        expList.forEach((exp) => {
+          const dateVal = exp.expense_date || exp.created_at;
+          const ts = dateVal ? new Date(dateVal).getTime() : 0;
+          items.push({
+            kind: 'expense',
+            id: exp.id,
+            timestamp: Number.isNaN(ts) ? 0 : ts,
+            dateStr: dateVal || '',
+            expense: exp,
+          });
         });
-      });
-    }
 
-    if (activityFilter === 'All' || activityFilter === 'Settlements') {
-      const groupedCards = groupActivitySettlements(settlements, resolveMemberName);
-      groupedCards.forEach((card) => {
-        const ts = card.createdAt ? new Date(card.createdAt).getTime() : 0;
-        items.push({
-          kind: 'settlement',
-          id: card.key,
-          timestamp: Number.isNaN(ts) ? 0 : ts,
-          dateStr: card.createdAt || '',
-          card,
+        auditList.forEach((act) => {
+          const isRedundantCreated =
+            act.action === 'created' &&
+            Boolean(act.expense_id && activeExpIds.has(act.expense_id));
+          if (isRedundantCreated) return;
+          const ts = act.created_at ? new Date(act.created_at).getTime() : 0;
+          items.push({
+            kind: 'activity',
+            id: act.id,
+            timestamp: Number.isNaN(ts) ? 0 : ts,
+            dateStr: act.created_at || '',
+            activity: act,
+          });
         });
-      });
-    }
+      }
 
-    return items.sort((a, b) => b.timestamp - a.timestamp);
-  }, [activityExpenses, settlements, activityFilter, resolveMemberName]);
+      if (filterMode === 'All' || filterMode === 'Settlements') {
+        const groupedCards = groupActivitySettlements(settlementList, resolveMemberName);
+        groupedCards.forEach((card) => {
+          const ts = card.createdAt ? new Date(card.createdAt).getTime() : 0;
+          items.push({
+            kind: 'settlement',
+            id: card.key,
+            timestamp: Number.isNaN(ts) ? 0 : ts,
+            dateStr: card.createdAt || '',
+            card,
+          });
+        });
+      }
+
+      return items.sort((a, b) => b.timestamp - a.timestamp);
+    },
+    [resolveMemberName],
+  );
+
+  const activityTimeline = useMemo(
+    () => buildMergedTimeline(activityExpenses, expenseActivities, settlements, activityFilter),
+    [buildMergedTimeline, activityExpenses, expenseActivities, settlements, activityFilter],
+  );
+
+  const activityCounts = useMemo(() => {
+    const activeExpIds = new Set(activityExpenses.map((e) => e.id));
+    const auditCount = expenseActivities.filter(
+      (act) => !(act.action === 'created' && act.expense_id && activeExpIds.has(act.expense_id)),
+    ).length;
+    const expTotal = activityExpenses.length + auditCount;
+    const stTotal = groupActivitySettlements(settlements, resolveMemberName).length;
+    return { All: expTotal + stTotal, Expenses: expTotal, Settlements: stTotal };
+  }, [activityExpenses, expenseActivities, settlements, resolveMemberName]);
 
   const overviewRecentActivity = useMemo(() => {
-    const items: ActivityTimelineItem[] = [];
-
-    (overview?.recent_expenses || []).forEach((exp) => {
-      const dateVal = exp.expense_date || exp.created_at;
-      const ts = dateVal ? new Date(dateVal).getTime() : 0;
-      items.push({
-        kind: 'expense',
-        id: exp.id,
-        timestamp: Number.isNaN(ts) ? 0 : ts,
-        dateStr: dateVal || '',
-        expense: exp,
-      });
-    });
-
     const recentSts = (overview?.recent_settlements && overview.recent_settlements.length > 0)
       ? (overview.recent_settlements as GroupSettlement[])
       : settlements;
-
-    const groupedCards = groupActivitySettlements(recentSts, resolveMemberName);
-    groupedCards.forEach((card) => {
-      const ts = card.createdAt ? new Date(card.createdAt).getTime() : 0;
-      items.push({
-        kind: 'settlement',
-        id: card.key,
-        timestamp: Number.isNaN(ts) ? 0 : ts,
-        dateStr: card.createdAt || '',
-        card,
-      });
-    });
-
-    return items.sort((a, b) => b.timestamp - a.timestamp).slice(0, 5);
-  }, [overview?.recent_expenses, overview?.recent_settlements, settlements, resolveMemberName]);
+    const recentAudits =
+      (overview?.recent_activities && overview.recent_activities.length > 0)
+        ? overview.recent_activities
+        : expenseActivities;
+    return buildMergedTimeline(
+      overview?.recent_expenses || [],
+      recentAudits,
+      recentSts,
+      'All',
+    ).slice(0, 6);
+  }, [
+    buildMergedTimeline,
+    overview?.recent_expenses,
+    overview?.recent_activities,
+    overview?.recent_settlements,
+    expenseActivities,
+    settlements,
+  ]);
 
   const renderGroupedSettlementCard = (
     card: GroupedSettlementCard<GroupSettlement>,
@@ -1469,6 +1502,25 @@ export default function GroupDetailsScreen() {
                       />
                     );
                   }
+                  if (item.kind === 'activity') {
+                    return (
+                      <ExpenseActivityCard
+                        key={`overview-act-${item.activity.id}`}
+                        activity={item.activity}
+                        currency={currency}
+                        dateLabel={formatActivityDate(item.activity.created_at)}
+                        onPress={
+                          item.activity.action !== 'deleted' && item.activity.expense_id
+                            ? () =>
+                                navigation.navigate('ExpenseDetails', {
+                                  expenseId: item.activity.expense_id,
+                                  groupId,
+                                })
+                            : undefined
+                        }
+                      />
+                    );
+                  }
                   return renderGroupedSettlementCard(item.card, 'overview-st');
                 })}
               </>
@@ -1957,7 +2009,7 @@ export default function GroupDetailsScreen() {
                             setShowManageFamily(true);
                           }}
                         >
-                          <Ionicons name="home" size={12} color={famColor?.accent || '#C084FC'} />
+                          <Ionicons name="people" size={12} color={famColor?.accent || '#C084FC'} />
                           <Text
                             style={[
                               styles.familyStripChipText,
@@ -1980,7 +2032,7 @@ export default function GroupDetailsScreen() {
                       key={member.id}
                       member={member as any}
                       isOwner={member.role === 'owner'}
-                      familyBadge={badge ? { name: badge.name, isHead: badge.isHead } : null}
+                      familyBadge={badge ? { name: badge.name, isHead: badge.isHead, color: badge.color } : null}
                       onRemove={canManageMembers && member.status === 'active' && member.role !== 'owner' && !(role === 'admin' && member.role === 'admin') ? () => handleRemoveMember(member) : undefined}
                     />
                   );
@@ -1993,18 +2045,13 @@ export default function GroupDetailsScreen() {
                 <View style={styles.sectionHeader}>
                   <View>
                     <Text style={styles.sectionTitle}>Activity</Text>
-                    <Text style={styles.sectionSubtitle}>Expenses and settlements</Text>
+                    <Text style={styles.sectionSubtitle}>Expenses, edits, deletions &amp; settlements</Text>
                   </View>
                 </View>
 
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
                   {(['All', 'Expenses', 'Settlements'] as Array<'All' | 'Expenses' | 'Settlements'>).map((item) => {
-                    const groupedSettlementCount = groupActivitySettlements(settlements, resolveMemberName).length;
-                    const count = item === 'All'
-                      ? activityExpenses.length + groupedSettlementCount
-                      : item === 'Expenses'
-                        ? activityExpenses.length
-                        : groupedSettlementCount;
+                    const count = activityCounts[item];
                     const active = activityFilter === item;
                     return (
                       <Pressable
@@ -2038,6 +2085,26 @@ export default function GroupDetailsScreen() {
                           expense={expense}
                           currency={currency}
                           payerName={payerName}
+                        />
+                      );
+                    }
+                    if (item.kind === 'activity') {
+                      const isDeletableCheck = item.activity.action !== 'deleted' && Boolean(item.activity.expense_id);
+                      return (
+                        <ExpenseActivityCard
+                          key={`activity-${item.activity.id}`}
+                          activity={item.activity}
+                          currency={currency}
+                          dateLabel={formatActivityDate(item.activity.created_at)}
+                          onPress={
+                            isDeletableCheck
+                              ? () =>
+                                  navigation.navigate('ExpenseDetails', {
+                                    expenseId: item.activity.expense_id,
+                                    groupId,
+                                  })
+                              : undefined
+                          }
                         />
                       );
                     }

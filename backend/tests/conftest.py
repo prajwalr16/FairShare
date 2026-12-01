@@ -44,6 +44,7 @@ def clean_db():
                 'public.group_families, '
                 'public.trip_stops, '
                 'public.trips, '
+                'public.expense_activities, '
                 'public.expense_splits, '
                 'public.expenses, '
                 'public.settlements, '

@@ -117,3 +117,19 @@ class ExpenseSplitResponse(APIModel):
 class ExpenseDetails(APIModel):
     expense: ExpenseSummary
     splits: list[ExpenseSplitResponse]
+
+
+class ExpenseActivityResponse(APIModel):
+    id: UUID
+    group_id: UUID
+    expense_id: UUID | None = None
+    action: str
+    actor_user_id: UUID | None = None
+    actor_name: str
+    title: str
+    amount: Decimal
+    previous_amount: Decimal | None = None
+    previous_title: str | None = None
+    category: str
+    details: str | None = None
+    created_at: datetime

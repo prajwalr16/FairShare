@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, delete, insert, select
 from sqlalchemy.orm import Session
 
-from ..models import Expense, ExpenseSplit, Group, GroupMember, Trip, TripStop, User
+from ..models import Expense, ExpenseActivity, ExpenseSplit, Group, GroupMember, Trip, TripStop, User
 from ..repositories.expense_repository import get_expense, list_expenses
 from ..schemas.expense import SUPPORTED_EXPENSE_CATEGORIES
 from .permissions import get_group_and_role, require_permission
@@ -21,6 +21,63 @@ from .split_calculator import (
     to_cents,
     validate_split,
 )
+
+
+def _resolve_actor_name(
+    session: Session,
+    group_id: UUID,
+    user_id: UUID,
+    fallback: str | None = None,
+) -> str:
+    member_name = session.scalar(
+        select(GroupMember.display_name).where(
+            GroupMember.group_id == group_id,
+            GroupMember.user_id == user_id,
+            GroupMember.status == "active",
+        )
+    )
+    if member_name and member_name.strip():
+        return member_name.strip()[:120]
+    user_name = session.scalar(select(User.full_name).where(User.id == user_id))
+    if user_name and user_name.strip():
+        return user_name.strip()[:120]
+    if fallback and fallback.strip():
+        return fallback.strip()[:120]
+    return "Member"
+
+
+def _record_expense_activity(
+    session: Session,
+    *,
+    group_id: UUID,
+    expense_id: UUID | None,
+    action: str,
+    actor_user_id: UUID,
+    actor_name: str,
+    title: str,
+    amount: Decimal,
+    category: str,
+    previous_amount: Decimal | None = None,
+    previous_title: str | None = None,
+    details: str | None = None,
+) -> None:
+    session.add(
+        ExpenseActivity(
+            id=uuid4(),
+            group_id=group_id,
+            expense_id=expense_id,
+            action=action,
+            actor_user_id=actor_user_id,
+            actor_name=actor_name[:120] or "Member",
+            title=title[:120],
+            amount=q2(Decimal(amount)),
+            previous_amount=q2(Decimal(previous_amount)) if previous_amount is not None else None,
+            previous_title=previous_title[:120] if previous_title else None,
+            category=category[:30] or "Other",
+            details=details,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
 
 
 def _split_inputs(entries) -> list[SplitInput]:
@@ -233,6 +290,19 @@ def create_expense(
             for item in calculated
         ]
     )
+    actor_name = _resolve_actor_name(session, group.id, caller.id, fallback=caller.full_name)
+    _record_expense_activity(
+        session,
+        group_id=group.id,
+        expense_id=expense.id,
+        action="created",
+        actor_user_id=caller.id,
+        actor_name=actor_name,
+        title=clean_title,
+        amount=amount,
+        category=clean_category,
+        details=f"Added by {actor_name} • {clean_category}",
+    )
     session.commit()
     return expense
 
@@ -374,13 +444,26 @@ def update_expense(
         longitude,
     )
 
+    old_title = expense.title
+    old_amount = q2(Decimal(expense.amount))
+    old_category = expense.category
+    old_split_type = expense.split_type
+    old_paid_by = expense.paid_by
+    old_notes = expense.notes or None
+    old_location = expense.location_name or None
+    old_splits_sig = sorted(
+        (str(s.user_id), q2(Decimal(s.amount)))
+        for s in session.scalars(select(ExpenseSplit).where(ExpenseSplit.expense_id == expense.id)).all()
+    )
+
     if expense.amount != amount:
         expense.previous_amount = expense.amount
     clean_notes = notes.strip() if notes else None
+    new_split_type = split_type.strip().capitalize()
     expense.title = clean_title
     expense.amount = amount
     expense.paid_by = paid_by
-    expense.split_type = split_type.strip().capitalize()
+    expense.split_type = new_split_type
     expense.category = clean_category
     expense.notes = clean_notes or None
     expense.location_name = resolved_name
@@ -392,6 +475,39 @@ def update_expense(
     expense.updated_at = datetime.now(timezone.utc)
 
     _replace_splits(session, expense.id, calculated)
+
+    new_splits_sig = sorted((item.user_id, q2(item.amount)) for item in calculated)
+    changes: list[str] = []
+    if old_amount != amount:
+        changes.append(f"Amount {old_amount:.2f} -> {amount:.2f}")
+    if old_title != clean_title:
+        changes.append(f"Title '{old_title}' -> '{clean_title}'")
+    if old_category != clean_category:
+        changes.append(f"Category {old_category} -> {clean_category}")
+    if old_paid_by != paid_by:
+        changes.append("Payer changed")
+    if old_split_type != new_split_type or old_splits_sig != new_splits_sig:
+        changes.append(f"Split updated ({new_split_type})")
+    if old_notes != (clean_notes or None):
+        changes.append("Notes updated")
+    if old_location != (resolved_name or None):
+        changes.append("Location updated")
+
+    actor_name = _resolve_actor_name(session, expense.group_id, caller_id)
+    _record_expense_activity(
+        session,
+        group_id=expense.group_id,
+        expense_id=expense.id,
+        action="edited",
+        actor_user_id=caller_id,
+        actor_name=actor_name,
+        title=clean_title,
+        amount=amount,
+        previous_amount=old_amount if old_amount != amount else None,
+        previous_title=old_title if old_title != clean_title else None,
+        category=clean_category,
+        details=" • ".join(changes) or "Updated expense details",
+    )
     session.commit()
     return expense
 
@@ -404,5 +520,35 @@ def delete_expense(session: Session, expense_id: UUID, caller_id: UUID) -> None:
     _, role = get_group_and_role(session, expense.group_id, caller_id)
     require_permission(role, "money", "Viewers cannot delete expenses.")
 
+    actor_name = _resolve_actor_name(session, expense.group_id, caller_id)
+    _record_expense_activity(
+        session,
+        group_id=expense.group_id,
+        expense_id=expense.id,
+        action="deleted",
+        actor_user_id=caller_id,
+        actor_name=actor_name,
+        title=expense.title,
+        amount=q2(Decimal(expense.amount)),
+        category=expense.category,
+        details=f"Deleted by {actor_name} • {expense.category}",
+    )
     session.delete(expense)
     session.commit()
+
+
+def list_expense_activities(
+    session: Session,
+    group_id: UUID,
+    user_id: UUID,
+    limit: int = 100,
+) -> list[ExpenseActivity]:
+    get_group_and_role(session, group_id, user_id)
+    return list(
+        session.scalars(
+            select(ExpenseActivity)
+            .where(ExpenseActivity.group_id == group_id)
+            .order_by(ExpenseActivity.created_at.desc())
+            .limit(limit)
+        ).all()
+    )
