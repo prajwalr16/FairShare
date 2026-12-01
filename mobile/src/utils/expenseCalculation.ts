@@ -106,20 +106,12 @@ export function calculateEqualShares(
     }));
   }
 
-  const baseCents = Math.floor(totalCents / inputs.length);
-
-  return inputs.map((input, index) => {
-    const cents =
-      index === inputs.length - 1
-        ? totalCents - baseCents * (inputs.length - 1)
-        : baseCents;
-
-    return {
-      userId: input.userId,
-      value: 1,
-      amount: fromCents(cents),
-    };
-  });
+  return distributeByIntegerWeight(
+    totalCents,
+    inputs,
+    inputs.map(() => 1),
+    inputs.length
+  );
 }
 
 export function calculateExactShares(
@@ -344,17 +336,37 @@ export function buildDefaultInputs(
 
     const basisPoints = 10000;
     const base = Math.floor(basisPoints / ids.length);
-    const remainder = basisPoints - base * (ids.length - 1);
+    const remainder = basisPoints - base * ids.length;
 
     return ids.map((userId, index) => ({
       userId,
       value: Number(
-        (index === ids.length - 1 ? remainder : base) / 100
+        (base + (index < remainder ? 1 : 0)) / 100
       ),
     }));
   }
 
   return ids.map((userId) => ({ userId, value: 1 }));
+}
+
+/**
+ * Proportionally scales Exact split amounts to match a payer's contribution
+ * using largest-remainder integer cent allocation so no single person absorbs
+ * more than 1 paisa of rounding residue.
+ */
+export function scaleExactSplitsForPayer(
+  inputs: SplitInput[],
+  targetAmount: number
+): SplitInput[] {
+  const unique = uniqueInputs(inputs);
+  const targetCents = toCents(Number.isFinite(targetAmount) ? Math.max(0, targetAmount) : 0);
+  const weights = unique.map((item) => toCents(Number.isFinite(item.value) ? Math.max(0, item.value) : 0));
+  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
+
+  return distributeByIntegerWeight(targetCents, unique, weights, weightTotal).map((share) => ({
+    userId: share.userId,
+    value: share.amount,
+  }));
 }
 
 export type ItemShare = {

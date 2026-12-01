@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { GROUP_TYPES } from '../constants/groupTypes';
+import { getCurrencySymbol } from '../utils/currency';
 import { parseBulkMemberNames } from '../utils/memberOnboarding';
 
 const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD'];
@@ -22,6 +23,7 @@ type Props = {
     type: string;
     currency: string;
     description: string;
+    budget?: number | null;
     initialMembers?: string[];
   }) => void;
 };
@@ -34,6 +36,7 @@ export default function CreateGroupModal({
   const [name, setName] = useState('');
   const [type, setType] = useState('Trip');
   const [currency, setCurrency] = useState('INR');
+  const [budgetText, setBudgetText] = useState('');
   const [desc, setDesc] = useState('');
   const [initialMembersText, setInitialMembersText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -54,15 +57,28 @@ export default function CreateGroupModal({
       return;
     }
 
+    const cleanBudget = budgetText.trim();
+    let parsedBudget: number | null = null;
+    if (cleanBudget) {
+      const val = Number(cleanBudget);
+      if (!Number.isFinite(val) || val < 0) {
+        setErrorMessage('Enter a valid positive budget limit or leave it blank.');
+        return;
+      }
+      parsedBudget = val > 0 ? Math.round(val * 100) / 100 : null;
+    }
+
     onCreate({
       name: cleanName,
       type,
       currency,
       description: desc.trim(),
+      budget: parsedBudget,
       initialMembers: initialMembers.length > 0 ? initialMembers : undefined,
     });
 
     setName('');
+    setBudgetText('');
     setDesc('');
     setInitialMembersText('');
     setErrorMessage(null);
@@ -88,12 +104,13 @@ export default function CreateGroupModal({
             </Pressable>
           </View>
 
-          {!!errorMessage && (
-            <View style={styles.errorBanner}>
-              <Ionicons name="alert-circle" size={17} color="#EF4444" />
-              <Text style={styles.errorBannerText}>{errorMessage}</Text>
-            </View>
-          )}
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={{ maxHeight: 540 }}>
+            {!!errorMessage && (
+              <View style={styles.errorBanner}>
+                <Ionicons name="alert-circle" size={17} color="#EF4444" />
+                <Text style={styles.errorBannerText}>{errorMessage}</Text>
+              </View>
+            )}
 
           <Text style={styles.label}>GROUP NAME</Text>
           <TextInput
@@ -180,6 +197,16 @@ export default function CreateGroupModal({
             </ScrollView>
           ) : null}
 
+          <Text style={styles.label}>BUDGET LIMIT (OPTIONAL)</Text>
+          <TextInput
+            style={styles.input}
+            placeholder={`e.g. ${getCurrencySymbol(currency)}25000 (${currency})`}
+            placeholderTextColor="#64748B"
+            value={budgetText}
+            onChangeText={(val) => setBudgetText(val.replace(/[^0-9.]/g, ''))}
+            keyboardType="decimal-pad"
+          />
+
           <Text style={styles.label}>NOTES & DESCRIPTION (OPTIONAL)</Text>
           <TextInput
             style={[styles.input, styles.description]}
@@ -190,6 +217,7 @@ export default function CreateGroupModal({
             onChangeText={setDesc}
             maxLength={500}
           />
+          </ScrollView>
 
           <Pressable
             style={[styles.btn, !name.trim() && styles.disabled]}

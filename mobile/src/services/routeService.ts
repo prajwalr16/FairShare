@@ -5,6 +5,7 @@ import {
   getInMemoryCache,
   getPersistentCache,
   removePersistentCache,
+  removePersistentCacheByPrefix,
   setPersistentCache,
 } from './offlineStorage';
 
@@ -91,13 +92,18 @@ export async function getPersistentCachedTripRoute(
   return null;
 }
 
+export function clearRouteCache() {
+  routeCache.clear();
+  routeRequests.clear();
+}
+
 export function invalidateTripRoute(groupId: string) {
   for (const key of routeCache.keys()) {
     if (key.includes(`:${groupId}:`)) {
       routeCache.delete(key);
     }
   }
-  void removePersistentCache(CacheKeys.tripRoute(groupId));
+  void removePersistentCacheByPrefix(CacheKeys.tripRoutePrefix(groupId));
 }
 
 export async function getTripRoute(

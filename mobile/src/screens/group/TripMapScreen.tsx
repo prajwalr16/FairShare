@@ -102,7 +102,7 @@ function buildMapHtml(
   // Only the selected stop scope is part of the HTML. Route responses are
   // injected into this already-mounted MapLibre instance so the camera does
   // not jump when asynchronous routing completes.
-  const payload = JSON.stringify({stops}).replace(/</g, '\u003c');
+  const payload = JSON.stringify({stops}).replace(/</g, '\\u003c');
 
   return `<!doctype html>
 <html>

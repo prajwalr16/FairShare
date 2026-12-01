@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from fractions import Fraction
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -12,21 +13,68 @@ from ..models import Expense, ExpenseSplit, Group, GroupMember, Trip, TripStop, 
 from ..repositories.expense_repository import get_expense, list_expenses
 from ..schemas.expense import SUPPORTED_EXPENSE_CATEGORIES
 from .permissions import get_group_and_role, require_permission
-from .split_calculator import SplitInput, calculate_splits, q2, validate_split
+from .split_calculator import (
+    SplitInput,
+    accumulate_rounding_surplus,
+    calculate_splits,
+    q2,
+    to_cents,
+    validate_split,
+)
 
 
 def _split_inputs(entries) -> list[SplitInput]:
     return [SplitInput(str(item.user_id), Decimal(item.value)) for item in entries]
 
 
-def _calculate_and_validate(amount: Decimal, split_type: str, entries) -> list:
+def _load_group_rounding_surpluses(
+    session: Session,
+    group_id: UUID,
+    exclude_expense_id: UUID | None = None,
+) -> dict[str, Fraction]:
+    """Compute each member's cumulative Equal-split rounding surplus in cents."""
+    stmt = (
+        select(
+            Expense.id,
+            Expense.amount,
+            ExpenseSplit.user_id,
+            ExpenseSplit.amount,
+        )
+        .join(ExpenseSplit, ExpenseSplit.expense_id == Expense.id)
+        .where(Expense.group_id == group_id, Expense.split_type == "Equal")
+    )
+    if exclude_expense_id is not None:
+        stmt = stmt.where(Expense.id != exclude_expense_id)
+
+    by_expense: dict[UUID, tuple[int, list[tuple[str, int]]]] = {}
+    for exp_id, exp_amount, uid, split_amount in session.execute(stmt).all():
+        entry = by_expense.setdefault(exp_id, (to_cents(Decimal(exp_amount)), []))
+        entry[1].append((str(uid), to_cents(Decimal(split_amount))))
+
+    surpluses: dict[str, Fraction] = {}
+    for total_cents, split_pairs in by_expense.values():
+        accumulate_rounding_surplus(surpluses, total_cents, split_pairs)
+    return surpluses
+
+
+def _calculate_and_validate(
+    amount: Decimal,
+    split_type: str,
+    entries,
+    session: Session | None = None,
+    group_id: UUID | None = None,
+    exclude_expense_id: UUID | None = None,
+) -> list:
     amount = q2(Decimal(amount))
     inputs = _split_inputs(entries)
     error = validate_split(split_type, amount, inputs)
     if error:
         raise HTTPException(status_code=400, detail=error)
+    bias_scores: dict[str, Fraction] | None = None
+    if session is not None and group_id is not None and split_type.strip().capitalize() == "Equal":
+        bias_scores = _load_group_rounding_surpluses(session, group_id, exclude_expense_id=exclude_expense_id)
     try:
-        calculated = calculate_splits(split_type, amount, inputs)
+        calculated = calculate_splits(split_type, amount, inputs, bias_scores=bias_scores)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if sum((item.amount for item in calculated), Decimal("0")) != amount:
@@ -131,6 +179,7 @@ def create_expense(
     latitude: float | None = None,
     longitude: float | None = None,
     expense_date: datetime | None = None,
+    notes: str | None = None,
 ) -> Expense:
     group, role = get_group_and_role(session, group_id, caller.id)
     require_permission(role, "money", "Viewers cannot create expenses.")
@@ -146,7 +195,7 @@ def create_expense(
     inputs = _split_inputs(entries)
     amount = q2(Decimal(amount))
     _validate_participants(session, group_id, paid_by, inputs)
-    calculated = _calculate_and_validate(amount, split_type, entries)
+    calculated = _calculate_and_validate(amount, split_type, entries, session=session, group_id=group_id)
 
     resolved_name, resolved_stop_id, resolved_lat, resolved_lon = _resolve_location(
         session,
@@ -157,6 +206,7 @@ def create_expense(
         longitude,
     )
 
+    clean_notes = notes.strip() if notes else None
     expense = Expense(
         id=uuid4(),
         group_id=group.id,
@@ -165,6 +215,7 @@ def create_expense(
         paid_by=paid_by,
         split_type=split_type.strip().capitalize(),
         category=clean_category,
+        notes=clean_notes or None,
         location_name=resolved_name,
         journey_stop_id=resolved_stop_id,
         latitude=resolved_lat,
@@ -268,6 +319,7 @@ def update_expense(
     latitude: float | None = None,
     longitude: float | None = None,
     expense_date: datetime | None = None,
+    notes: str | None = None,
 ) -> Expense:
     clean_title = title.strip()
     if not clean_title:
@@ -278,7 +330,6 @@ def update_expense(
         raise HTTPException(status_code=400, detail="Unsupported expense category.")
 
     amount = q2(Decimal(amount))
-    calculated = _calculate_and_validate(amount, split_type, entries)
     participant_ids = _participant_ids(paid_by, entries, caller_id)
 
     rows = _load_write_context(session, expense_id, participant_ids)
@@ -305,6 +356,15 @@ def update_expense(
             detail="All payers and split participants must be active group members.",
         )
 
+    calculated = _calculate_and_validate(
+        amount,
+        split_type,
+        entries,
+        session=session,
+        group_id=expense.group_id,
+        exclude_expense_id=expense.id,
+    )
+
     resolved_name, resolved_stop_id, resolved_lat, resolved_lon = _resolve_location(
         session,
         expense.group_id,
@@ -316,11 +376,13 @@ def update_expense(
 
     if expense.amount != amount:
         expense.previous_amount = expense.amount
+    clean_notes = notes.strip() if notes else None
     expense.title = clean_title
     expense.amount = amount
     expense.paid_by = paid_by
     expense.split_type = split_type.strip().capitalize()
     expense.category = clean_category
+    expense.notes = clean_notes or None
     expense.location_name = resolved_name
     expense.journey_stop_id = resolved_stop_id
     expense.latitude = resolved_lat

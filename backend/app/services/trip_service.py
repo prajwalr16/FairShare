@@ -70,7 +70,8 @@ def _serialize_stop(stop: TripStop) -> dict:
     }
 
 
-def _serialize_trip(trip: Trip) -> dict:
+def _serialize_trip(trip: Trip, group: Group | None = None) -> dict:
+    effective_budget = group.budget if (group is not None and group.budget is not None) else trip.budget
     return {
         "id": trip.id,
         "group_id": trip.group_id,
@@ -78,7 +79,7 @@ def _serialize_trip(trip: Trip) -> dict:
         "end_date": trip.end_date,
         "timezone": trip.timezone,
         "notes": trip.notes,
-        "budget": trip.budget,
+        "budget": effective_budget,
         "created_at": trip.created_at,
         "updated_at": trip.updated_at,
         "stops": [
@@ -92,14 +93,14 @@ def _serialize_trip(trip: Trip) -> dict:
 
 
 def get_trip(session: Session, group_id: UUID, user_id: UUID) -> dict:
-    _require_trip_access(session, group_id, user_id)
+    group, _ = _require_trip_access(session, group_id, user_id)
     trip = _get_trip(session, group_id)
     if trip is None:
         raise HTTPException(status_code=404, detail="Trip is not configured for this group.")
-    return _serialize_trip(trip)
+    return _serialize_trip(trip, group=group)
 
 
-def _apply_trip_dates(trip: Trip, payload: TripCreate | TripUpdate) -> None:
+def _apply_trip_dates(trip: Trip, payload: TripCreate | TripUpdate, group: Group | None = None) -> None:
     if payload.start_date and payload.end_date and payload.end_date < payload.start_date:
         raise HTTPException(status_code=422, detail="End date cannot be before start date.")
 
@@ -109,24 +110,26 @@ def _apply_trip_dates(trip: Trip, payload: TripCreate | TripUpdate) -> None:
     trip.notes = payload.notes
     if hasattr(payload, "budget") and payload.budget is not None:
         trip.budget = payload.budget
+        if group is not None:
+            group.budget = payload.budget
 
 
 def create_trip(session: Session, group_id: UUID, user_id: UUID, payload: TripCreate) -> dict:
-    _require_trip_access(session, group_id, user_id, write=True)
+    group, _ = _require_trip_access(session, group_id, user_id, write=True)
     existing = _get_trip(session, group_id)
     if existing is not None:
         raise HTTPException(status_code=409, detail="Trip is already configured for this group.")
 
     trip = Trip(group_id=group_id)
-    _apply_trip_dates(trip, payload)
+    _apply_trip_dates(trip, payload, group=group)
     session.add(trip)
     session.commit()
     session.refresh(trip)
-    return _serialize_trip(trip)
+    return _serialize_trip(trip, group=group)
 
 
 def update_trip(session: Session, group_id: UUID, user_id: UUID, payload: TripUpdate) -> dict:
-    _require_trip_access(session, group_id, user_id, write=True)
+    group, _ = _require_trip_access(session, group_id, user_id, write=True)
     trip = _get_trip(session, group_id)
     if trip is None:
         raise HTTPException(status_code=404, detail="Trip is not configured for this group.")
@@ -148,10 +151,10 @@ def update_trip(session: Session, group_id: UUID, user_id: UUID, payload: TripUp
                 detail="Move itinerary stops to valid days before shortening the trip date range.",
             )
 
-    _apply_trip_dates(trip, payload)
+    _apply_trip_dates(trip, payload, group=group)
     session.commit()
     session.refresh(trip)
-    return _serialize_trip(trip)
+    return _serialize_trip(trip, group=group)
 
 
 def delete_trip(session: Session, group_id: UUID, user_id: UUID) -> None:

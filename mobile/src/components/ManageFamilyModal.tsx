@@ -145,12 +145,12 @@ export function ManageFamilyModal({
   const handleSave = async () => {
     if (selectedIds.length === 0) {
       await hapticWarning();
-      setErrorMsg('Select at least one member for this family.');
+      setErrorMsg('Select at least one member for this group.');
       return;
     }
     if (!headUserId || !selectedIds.includes(headUserId)) {
       await hapticWarning();
-      setErrorMsg('Please select a Family Head / Default Payer.');
+      setErrorMsg('Please select a Group Lead / Default Payer.');
       return;
     }
 
@@ -176,7 +176,7 @@ export function ManageFamilyModal({
       }
     } catch (err: any) {
       await hapticWarning();
-      setErrorMsg(err?.message || 'Unable to save family. Please try again.');
+      setErrorMsg(err?.message || 'Unable to save group. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -192,7 +192,7 @@ export function ManageFamilyModal({
       setDeletingFamily(null);
     } catch (err: any) {
       await hapticWarning();
-      setErrorMsg(err?.message || 'Unable to delete family.');
+      setErrorMsg(err?.message || 'Unable to delete group.');
     } finally {
       setBusy(false);
     }
@@ -206,7 +206,7 @@ export function ManageFamilyModal({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.overlay}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close family modal" />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close member groups modal" />
 
         <KeyboardAvoidingView
           style={[styles.keyboardWrapper, { maxHeight: sheetMaxHeight }]}
@@ -217,16 +217,16 @@ export function ManageFamilyModal({
 
             <View style={styles.header}>
               <View style={styles.headerInfo}>
-                <Text style={styles.eyebrow}>OPTIONAL HOUSEHOLD GROUPING</Text>
+                <Text style={styles.eyebrow}>OPTIONAL MEMBER GROUPING</Text>
                 <Text style={styles.title}>
                   {mode === 'list'
-                    ? 'Family Groups'
+                    ? 'Member Groups'
                     : editingFamilyId
-                      ? 'Edit Family'
-                      : 'Create Family'}
+                      ? 'Edit Group'
+                      : 'Create Group'}
                 </Text>
                 <Text style={styles.subtitle}>
-                  Combine individual balances under a family head so 1 person can settle for the whole household.
+                  Combine individual balances under a group lead so 1 person can settle for everyone in that group.
                 </Text>
               </View>
               <Pressable onPress={onClose} hitSlop={10} style={styles.closeBtn}>
@@ -271,7 +271,7 @@ export function ManageFamilyModal({
                       {busy ? (
                         <ActivityIndicator size="small" color="#FFFFFF" />
                       ) : (
-                        <Text style={styles.confirmDeleteText}>Disband Family</Text>
+                        <Text style={styles.confirmDeleteText}>Disband Group</Text>
                       )}
                     </Pressable>
                   </View>
@@ -280,10 +280,10 @@ export function ManageFamilyModal({
                 <>
                   {families.length === 0 ? (
                     <View style={styles.emptyBox}>
-                      <Ionicons name="home-outline" size={30} color="#00E5FF" />
-                      <Text style={styles.emptyTitle}>No families configured yet</Text>
+                      <Ionicons name="people-outline" size={30} color="#00E5FF" />
+                      <Text style={styles.emptyTitle}>No member groups configured yet</Text>
                       <Text style={styles.emptyText}>
-                        Splits still happen across every individual member. Create optional families if parents want to settle combined household totals together.
+                        Splits still happen across every individual member. Create optional member groups when pairs or households want to settle together.
                       </Text>
                     </View>
                   ) : (
@@ -305,7 +305,7 @@ export function ManageFamilyModal({
                               ]}
                             >
                               <Ionicons
-                                name="home"
+                                name="people"
                                 size={16}
                                 color={famColor?.accent || '#00E5FF'}
                               />
@@ -314,7 +314,7 @@ export function ManageFamilyModal({
                               <Text style={styles.familyName}>{fam.name}</Text>
                               <Text style={styles.familyMeta}>
                                 {fam.members.length} member{fam.members.length === 1 ? '' : 's'}
-                                {fam.head_name ? ` • Head: ${fam.head_name}` : ''}
+                                {fam.head_name ? ` • Lead: ${fam.head_name}` : ''}
                               </Text>
                             </View>
                             {canWrite && (
@@ -351,7 +351,7 @@ export function ManageFamilyModal({
                   {canWrite && (
                     <Pressable style={styles.primaryBtn} onPress={startCreate}>
                       <Ionicons name="add-circle-outline" size={18} color="#06090F" />
-                      <Text style={styles.primaryBtnText}>Create New Family</Text>
+                      <Text style={styles.primaryBtnText}>Create New Group</Text>
                     </Pressable>
                   )}
                 </>
@@ -366,11 +366,11 @@ export function ManageFamilyModal({
                       }}
                     >
                       <Ionicons name="arrow-back" size={14} color="#00E5FF" />
-                      <Text style={styles.backToListText}>All Families ({families.length})</Text>
+                      <Text style={styles.backToListText}>All Groups ({families.length})</Text>
                     </Pressable>
                   )}
 
-                  <Text style={styles.label}>FAMILY NAME (OPTIONAL)</Text>
+                  <Text style={styles.label}>GROUP NAME (OPTIONAL)</Text>
                   <TextInput
                     value={name}
                     onChangeText={(txt) => {
@@ -380,8 +380,8 @@ export function ManageFamilyModal({
                     placeholder={(() => {
                       const headObj = selectedMemberObjects.find((m) => m.user_id === headUserId);
                       return headObj
-                        ? `Auto: ${getMemberName(headObj)}'s Family (or type custom)`
-                        : "Leave blank to auto-name from Family Head";
+                        ? `Auto: ${getMemberName(headObj)}'s Group (or type custom)`
+                        : 'Leave blank to auto-name from Group Lead';
                     })()}
                     placeholderTextColor="#64748B"
                     style={styles.textInput}
@@ -389,7 +389,7 @@ export function ManageFamilyModal({
                   />
 
                   <View style={styles.sectionHeaderRow}>
-                    <Text style={styles.label}>SELECT FAMILY MEMBERS</Text>
+                    <Text style={styles.label}>SELECT GROUP MEMBERS</Text>
                     <Text style={styles.countPill}>{selectedIds.length} selected</Text>
                   </View>
 
@@ -463,7 +463,7 @@ export function ManageFamilyModal({
 
                   {selectedMemberObjects.length > 0 && (
                     <View style={styles.headSection}>
-                      <Text style={styles.label}>FAMILY HEAD / DEFAULT PAYER * (REQUIRED)</Text>
+                      <Text style={styles.label}>GROUP LEAD / DEFAULT PAYER * (REQUIRED)</Text>
                       <ScrollView
                         horizontal
                         showsHorizontalScrollIndicator={false}
@@ -506,7 +506,7 @@ export function ManageFamilyModal({
                       <ActivityIndicator size="small" color="#06090F" />
                     ) : (
                       <Text style={styles.primaryBtnText}>
-                        {editingFamilyId ? 'Save Family Changes' : 'Save Family'}
+                        {editingFamilyId ? 'Save Group Changes' : 'Save Group'}
                       </Text>
                     )}
                   </Pressable>

@@ -17,10 +17,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 
 import { shareGroupInvite } from '../../utils/shareInvite';
+import { showAlert, showConfirm } from '../../utils/dialogs';
+import { getCurrencySymbol } from '../../utils/currency';
 import {
   deleteGroup,
   getGroupSettings,
   leaveGroup,
+  transferGroupOwnership,
   updateGroupSettings,
   getGroupMemberRoles,
   updateGroupMemberRole,
@@ -71,6 +74,7 @@ export default function GroupSettingsScreen() {
   const [type, setType] = useState('Trip');
   const [currency, setCurrency] = useState('INR');
   const [description, setDescription] = useState('');
+  const [budgetText, setBudgetText] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [dangerLoading, setDangerLoading] = useState(false);
@@ -81,6 +85,8 @@ export default function GroupSettingsScreen() {
   const [roleUpdatingUserId, setRoleUpdatingUserId] = useState<string | null>(null);
   const [selectedRoleMember, setSelectedRoleMember] = useState<GroupMemberRole | null>(null);
   const [rolePickerVisible, setRolePickerVisible] = useState(false);
+  const [transferModalVisible, setTransferModalVisible] = useState(false);
+  const [transferring, setTransferring] = useState(false);
 
   const ROLE_OPTIONS: Array<{
     role: Exclude<GroupRole, 'owner'>;
@@ -133,6 +139,7 @@ export default function GroupSettingsScreen() {
     setType(data.type || 'Other');
     setCurrency(data.currency || 'INR');
     setDescription(data.description || '');
+    setBudgetText(data.budget != null && Number(data.budget) > 0 ? String(Number(data.budget)) : '');
 
     if (roleResult.error) {
       console.log('Unable to load member roles:', roleResult.error.message);
@@ -170,6 +177,17 @@ export default function GroupSettingsScreen() {
       return;
     }
 
+    const cleanBudget = budgetText.trim();
+    let parsedBudget: number | null = null;
+    if (cleanBudget) {
+      const num = Number(cleanBudget);
+      if (!Number.isFinite(num) || num < 0) {
+        Alert.alert('Invalid budget', 'Enter a valid positive budget limit or leave it blank.');
+        return;
+      }
+      parsedBudget = num > 0 ? Math.round(num * 100) / 100 : null;
+    }
+
     setSaving(true);
     const { data, error } = await updateGroupSettings({
       groupId,
@@ -177,6 +195,7 @@ export default function GroupSettingsScreen() {
       type,
       currency,
       description: normalizedDescription,
+      budget: parsedBudget,
     });
     setSaving(false);
 
@@ -186,56 +205,74 @@ export default function GroupSettingsScreen() {
     }
 
     setGroup(data || null);
-    Alert.alert('Group updated', 'Your group settings were saved.', [
-      {
-        text: 'Done',
-        onPress: () =>
-          navigation.reset({
-            index: 1,
-            routes: [
-              { name: 'Home' },
-              {
-                name: 'GroupDetails',
-                params: {
-                  groupId,
-                  groupName: normalizedName,
-                },
-              },
-            ],
-          }),
+    showAlert('Group updated', 'Your group settings were saved.', () =>
+      navigation.reset({
+        index: 1,
+        routes: [
+          { name: 'Home' },
+          {
+            name: 'GroupDetails',
+            params: {
+              groupId,
+              groupName: normalizedName,
+            },
+          },
+        ],
+      }),
+    );
+  };
+
+  const transferableMembers = roleMembers.filter(
+    (m) => m.status === 'active' && !m.is_placeholder && m.user_id && m.user_id !== group?.owner_id,
+  );
+
+  const handleTransferOwnership = (target: GroupMemberRole) => {
+    if (!groupId || !target.user_id) return;
+    const targetName = target.display_name?.trim() || target.full_name?.trim() || 'this member';
+    setTransferModalVisible(false);
+    showConfirm({
+      title: 'Transfer group ownership?',
+      message: `${targetName} will become the new owner of ${group?.name || 'this group'}. You will become an Admin and can then leave the group if you wish.`,
+      confirmText: 'Transfer Ownership',
+      destructive: true,
+      onConfirm: async () => {
+        setTransferring(true);
+        const res = await transferGroupOwnership(groupId, target.user_id!);
+        setTransferring(false);
+        if (res.error) {
+          showAlert('Unable to transfer ownership', res.error.message || 'Please try again.');
+          return;
+        }
+        await loadSettings();
+        showAlert('Ownership transferred', `${targetName} is now the owner of this group.`);
       },
-    ]);
+    });
   };
 
   const handleLeaveGroup = () => {
     if (!groupId || !group) return;
 
-    Alert.alert(
-      'Leave group?',
-      'You can leave only when your balance in this group is settled. The group owner cannot leave the group.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Leave',
-          style: 'destructive',
-          onPress: async () => {
-            setDangerLoading(true);
-            const { error } = await leaveGroup(groupId);
-            setDangerLoading(false);
+    showConfirm({
+      title: 'Leave group?',
+      message: 'You can leave only when your balance in this group is settled. The group owner cannot leave the group.',
+      confirmText: 'Leave',
+      destructive: true,
+      onConfirm: async () => {
+        setDangerLoading(true);
+        const { error } = await leaveGroup(groupId);
+        setDangerLoading(false);
 
-            if (error) {
-              Alert.alert('Unable to leave group', error.message);
-              return;
-            }
+        if (error) {
+          showAlert('Unable to leave group', error.message);
+          return;
+        }
 
-            navigation.reset({
-              index: 0,
-              routes: [{ name: 'Home' }],
-            });
-          },
-        },
-      ]
-    );
+        navigation.reset({
+          index: 0,
+          routes: [{ name: 'Home' }],
+        });
+      },
+    });
   };
 
   const handleDeleteGroup = () => {
@@ -245,54 +282,27 @@ export default function GroupSettingsScreen() {
       `This permanently deletes ${group.name || 'this group'}, including ` +
       'its expenses, splits, settlements and memberships. This cannot be undone.';
 
-    const performDelete = async () => {
-      setDangerLoading(true);
-
-      const { error } = await deleteGroup(groupId);
-
-      setDangerLoading(false);
-
-      if (error) {
-        if (Platform.OS === 'web') {
-          window.alert(`Unable to delete group\n\n${error.message}`);
-        } else {
-          Alert.alert('Unable to delete group', error.message);
-        }
-        return;
-      }
-
-      navigation.reset({
-        index: 0,
-        routes: [{ name: 'Home' }],
-      });
-    };
-
-    if (Platform.OS === 'web') {
-      const confirmed = window.confirm(
-        `Delete group?\n\n${message}`,
-      );
-
-      if (confirmed) {
-        void performDelete();
-      }
-
-      return;
-    }
-
-    Alert.alert(
-      'Delete group?',
+    showConfirm({
+      title: 'Delete group?',
       message,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            void performDelete();
-          },
-        },
-      ],
-    );
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        setDangerLoading(true);
+        const { error } = await deleteGroup(groupId);
+        setDangerLoading(false);
+
+        if (error) {
+          showAlert('Unable to delete group', error.message);
+          return;
+        }
+
+        navigation.reset({
+          index: 0,
+          routes: [{ name: 'Home' }],
+        });
+      },
+    });
   };
 
   const openRolePicker = (member: GroupMemberRole) => {
@@ -431,6 +441,17 @@ export default function GroupSettingsScreen() {
                 style={[styles.input, styles.multilineInput]}
                 multiline
                 textAlignVertical="top"
+              />
+
+              <Text style={styles.label}>Budget limit ({currency}, optional)</Text>
+              <TextInput
+                value={budgetText}
+                onChangeText={(t) => setBudgetText(t.replace(/[^0-9.]/g, ''))}
+                editable={isOwner}
+                placeholder={`e.g. ${getCurrencySymbol(currency)}25000 — leave blank to remove`}
+                placeholderTextColor="#64748B"
+                keyboardType="decimal-pad"
+                style={styles.input}
               />
 
               {isOwner ? (
@@ -588,6 +609,46 @@ export default function GroupSettingsScreen() {
             <View style={styles.dangerCard}>
               {group?.is_owner ? (
                 <>
+                  <Text style={styles.dangerTitle}>Transfer ownership</Text>
+                  <Text style={styles.dangerText}>
+                    Hand over full ownership to another active signed-up member so you become an Admin and can leave without deleting the group.
+                  </Text>
+
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.deleteButton,
+                      {
+                        backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                        borderWidth: 1,
+                        borderColor: 'rgba(245, 158, 11, 0.4)',
+                        marginBottom: 18,
+                      },
+                      pressed && styles.buttonPressed,
+                    ]}
+                    onPress={() => {
+                      if (transferableMembers.length === 0) {
+                        showAlert(
+                          'No eligible members yet',
+                          'Invite and wait for another registered user to join the group before transferring ownership.',
+                        );
+                        return;
+                      }
+                      setTransferModalVisible(true);
+                    }}
+                    disabled={transferring || dangerLoading}
+                  >
+                    {transferring ? (
+                      <ActivityIndicator size="small" color="#F59E0B" />
+                    ) : (
+                      <>
+                        <Ionicons name="swap-horizontal-outline" size={18} color="#F59E0B" />
+                        <Text style={[styles.deleteButtonText, { color: '#FCD34D' }]}>
+                          Transfer Ownership
+                        </Text>
+                      </>
+                    )}
+                  </Pressable>
+
                   <Text style={styles.dangerTitle}>Delete group</Text>
                   <Text style={styles.dangerText}>
                     Permanently remove the group and all of its recorded data.
@@ -748,6 +809,49 @@ export default function GroupSettingsScreen() {
                         ) : null}
                       </Pressable>
                     ))}
+              </ScrollView>
+            </Pressable>
+          </Pressable>
+        </Modal>
+
+        <Modal
+          visible={transferModalVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setTransferModalVisible(false)}
+        >
+          <Pressable style={styles.modalOverlay} onPress={() => setTransferModalVisible(false)}>
+            <Pressable style={styles.pickerCard} onPress={() => undefined}>
+              <View style={styles.modalHandle} />
+              <Text style={styles.pickerTitle}>Select New Owner</Text>
+              <Text style={styles.roleModalSubtitle}>
+                Choose an active signed-up member to take over ownership of {group?.name || 'this group'}.
+              </Text>
+
+              <ScrollView
+                style={styles.pickerList}
+                contentContainerStyle={styles.pickerListContent}
+                showsVerticalScrollIndicator={false}
+              >
+                {transferableMembers.map((candidate) => {
+                  const candidateName =
+                    candidate.display_name?.trim() || candidate.full_name?.trim() || 'Member';
+                  return (
+                    <Pressable
+                      key={candidate.id}
+                      style={styles.roleOptionCard}
+                      onPress={() => handleTransferOwnership(candidate)}
+                    >
+                      <View style={styles.roleOptionTextWrap}>
+                        <Text style={styles.roleOptionTitle}>{candidateName}</Text>
+                        <Text style={styles.roleOptionDescription}>
+                          Current role: {candidate.role}
+                        </Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                    </Pressable>
+                  );
+                })}
               </ScrollView>
             </Pressable>
           </Pressable>

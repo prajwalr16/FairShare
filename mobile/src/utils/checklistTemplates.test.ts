@@ -4,13 +4,31 @@ import {
   CHECKLIST_TEMPLATE_PACKS,
   CATEGORY_ICONS,
   CATEGORY_COLORS,
+  getDefaultTemplatePackId,
 } from '../constants/checklistTemplates.ts';
 
 describe('checklistTemplates Unit Tests', () => {
-  it('contains 5 standard starter packs', () => {
-    assert.strictEqual(CHECKLIST_TEMPLATE_PACKS.length, 5);
+  it('contains 8 universal starter packs', () => {
+    assert.strictEqual(CHECKLIST_TEMPLATE_PACKS.length, 8);
     const packIds = CHECKLIST_TEMPLATE_PACKS.map((p) => p.id);
-    assert.deepStrictEqual(packIds, ['beach', 'mountain', 'roadtrip', 'weekend', 'international']);
+    assert.deepStrictEqual(packIds, [
+      'beach',
+      'mountain',
+      'roadtrip',
+      'weekend',
+      'international',
+      'office',
+      'home',
+      'event',
+    ]);
+  });
+
+  it('selects context-appropriate default pack per group type', () => {
+    assert.strictEqual(getDefaultTemplatePackId('Office'), 'office');
+    assert.strictEqual(getDefaultTemplatePackId('Home'), 'home');
+    assert.strictEqual(getDefaultTemplatePackId('Friends'), 'weekend');
+    assert.strictEqual(getDefaultTemplatePackId('Other'), 'event');
+    assert.strictEqual(getDefaultTemplatePackId('Trip'), 'beach');
   });
 
   it('ensures each pack has valid metadata and non-empty items', () => {

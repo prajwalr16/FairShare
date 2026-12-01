@@ -75,6 +75,11 @@ export async function getPersistentCachedTrip(groupId: string): Promise<Trip | n
   return null;
 }
 
+export function clearTripCache() {
+  tripCache.clear();
+  tripRequests.clear();
+}
+
 export function invalidateTrip(groupId: string) {
   tripCache.delete(groupId);
   void removePersistentCache(CacheKeys.trip(groupId));

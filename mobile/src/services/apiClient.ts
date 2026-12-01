@@ -1,5 +1,6 @@
 import { supabase } from '../config/supabase';
 import { API_BASE_URL, assertApiConfigured } from '../config/api';
+import { clearAllCachedData, setCacheUserScope } from './offlineStorage';
 
 export function warmUpBackend(): void {
   try {
@@ -31,10 +32,28 @@ let refreshPromise: Promise<string | null> | null = null;
 let localSignOutPromise: Promise<void> | null = null;
 let accessToken: string | null = null;
 let accessTokenInitialized = false;
+const signOutCleanupCallbacks = new Set<() => void | Promise<void>>();
 
-supabase.auth.onAuthStateChange((_event, session) => {
+export function registerSignOutCleanup(callback: () => void | Promise<void>): () => void {
+  signOutCleanupCallbacks.add(callback);
+  return () => {
+    signOutCleanupCallbacks.delete(callback);
+  };
+}
+
+async function runSignOutCleanups(): Promise<void> {
+  setCacheUserScope(null);
+  await clearAllCachedData();
+  await Promise.allSettled(Array.from(signOutCleanupCallbacks).map((cb) => Promise.resolve(cb())));
+}
+
+supabase.auth.onAuthStateChange((event, session) => {
   accessToken = session?.access_token || null;
   accessTokenInitialized = true;
+  setCacheUserScope(session?.user?.id ?? null);
+  if (event === 'SIGNED_OUT') {
+    void runSignOutCleanups();
+  }
 });
 
 async function getAccessToken(): Promise<string> {
@@ -101,6 +120,7 @@ async function forceLocalSignOut(): Promise<void> {
       .signOut({ scope: 'local' })
       .then(() => undefined)
       .catch(() => undefined)
+      .then(() => runSignOutCleanups())
       .finally(() => {
         localSignOutPromise = null;
       });

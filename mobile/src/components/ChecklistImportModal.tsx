@@ -15,6 +15,7 @@ import {
   CATEGORY_ICONS,
   CATEGORY_COLORS,
   TemplateItem,
+  getDefaultTemplatePackId,
 } from '../constants/checklistTemplates';
 import { hapticSelection, hapticSuccess } from '../utils/haptics';
 
@@ -22,14 +23,27 @@ type Props = {
   visible: boolean;
   onClose: () => void;
   onImport: (items: TemplateItem[]) => Promise<void>;
+  groupType?: string | null;
 };
 
-export default function ChecklistImportModal({ visible, onClose, onImport }: Props) {
-  const [selectedPackId, setSelectedPackId] = useState<string>(CHECKLIST_TEMPLATE_PACKS[0].id);
+export default function ChecklistImportModal({ visible, onClose, onImport, groupType }: Props) {
+  const defaultPackId = useMemo(() => getDefaultTemplatePackId(groupType), [groupType]);
+  const [selectedPackId, setSelectedPackId] = useState<string>(defaultPackId);
   const [activeCategory, setActiveCategory] = useState<string>('All');
   const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(() => {
-    return new Set(CHECKLIST_TEMPLATE_PACKS[0].items.map((it) => it.id));
+    const initialPack =
+      CHECKLIST_TEMPLATE_PACKS.find((p) => p.id === defaultPackId) || CHECKLIST_TEMPLATE_PACKS[0];
+    return new Set(initialPack.items.map((it) => it.id));
   });
+
+  React.useEffect(() => {
+    if (!visible) return;
+    const pack =
+      CHECKLIST_TEMPLATE_PACKS.find((p) => p.id === defaultPackId) || CHECKLIST_TEMPLATE_PACKS[0];
+    setSelectedPackId(pack.id);
+    setActiveCategory('All');
+    setSelectedItemIds(new Set(pack.items.map((it) => it.id)));
+  }, [visible, defaultPackId]);
   const [importing, setImporting] = useState<boolean>(false);
   const [editedTitles, setEditedTitles] = useState<Record<string, string>>({});
   const [editingItemId, setEditingItemId] = useState<string | null>(null);

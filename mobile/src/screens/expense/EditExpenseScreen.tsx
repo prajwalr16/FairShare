@@ -153,6 +153,7 @@ export default function EditExpenseScreen() {
   const [currency, setCurrency] = useState('INR');
   const [tripStops, setTripStops] = useState<TripStop[]>([]);
   const [locationName, setLocationName] = useState('');
+  const [notes, setNotes] = useState('');
   const [journeyStopId, setJourneyStopId] = useState<string | null>(null);
   const [locationLatitude, setLocationLatitude] = useState<number | null>(null);
   const [locationLongitude, setLocationLongitude] = useState<number | null>(null);
@@ -264,6 +265,7 @@ export default function EditExpenseScreen() {
       setAmountText(Number(detail.amount).toFixed(2));
       setPayerId(detail.paid_by);
       setCategory((detail.category as ExpenseCategory) || 'Other');
+      setNotes(detail.notes || '');
       setLocationName(detail.location_name || '');
       setJourneyStopId(detail.journey_stop_id || null);
       setLocationLatitude(detail.latitude ?? null);
@@ -475,6 +477,7 @@ export default function EditExpenseScreen() {
       splitType,
       category,
       splits: effectiveInputs,
+      notes: notes.trim() || null,
       locationName: locationName.trim() || null,
       journeyStopId,
       latitude: locationLatitude,
@@ -627,6 +630,20 @@ export default function EditExpenseScreen() {
             }}
             disabled={saving}
           />
+
+          <View style={styles.section}>
+            <Text style={styles.label}>Notes (Optional)</Text>
+            <TextInput
+              value={notes}
+              onChangeText={setNotes}
+              placeholder="Add invoice number, receipt note, or context..."
+              placeholderTextColor="#64748B"
+              style={[styles.input, { minHeight: 68, textAlignVertical: 'top', paddingTop: 12 }]}
+              multiline
+              maxLength={500}
+              editable={!saving}
+            />
+          </View>
 
           <View style={styles.section}>
             <Text style={styles.label}>Split type</Text>

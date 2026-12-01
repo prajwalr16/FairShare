@@ -95,7 +95,13 @@ export function SettleUpModal({
     const target = familyDebt || debt;
     if (target) {
       setAmount(Number(target.amount).toFixed(2));
-      setNote(familyDebt ? `${familyDebt.from_name} settlement` : 'UPI settlement');
+      setNote(
+        familyDebt
+          ? `${familyDebt.from_name} settlement`
+          : (currency || 'INR').trim().toUpperCase() === 'INR'
+          ? 'UPI settlement'
+          : 'Settlement payment',
+      );
       setShowQr(false);
       setUseFallbackQr(false);
       setUpiStatus(null);
@@ -304,7 +310,7 @@ export function SettleUpModal({
             <View style={styles.modalHeader}>
               <View style={styles.headerTitleCol}>
                 <Text style={styles.modalTitle}>
-                  {isFamilyMode ? 'Settle Family Debt' : 'Settle Up'}
+                  {isFamilyMode ? 'Settle Group Debt' : 'Settle Up'}
                 </Text>
                 <Text style={styles.modalSubtitle}>
                   {isFamilyMode && familyDebt ? (
@@ -339,12 +345,12 @@ export function SettleUpModal({
               keyboardShouldPersistTaps="handled"
               nestedScrollEnabled={true}
             >
-              {/* Family Member Breakdown & Representative Payer Selection */}
+              {/* Member Group Breakdown & Representative Payer Selection */}
               {isFamilyMode && familyDebt && (
                 <View style={styles.familyBreakdownCard}>
                   <View style={styles.familyBreakdownHeader}>
                     <View style={styles.familyBreakdownTitleRow}>
-                      <Ionicons name="home" size={15} color="#A855F7" />
+                      <Ionicons name="people" size={15} color="#A855F7" />
                       <Text style={styles.familyBreakdownTitle}>
                         {familyDebt.from_name} Breakdown
                       </Text>
@@ -383,7 +389,7 @@ export function SettleUpModal({
                     ))}
                   </View>
 
-                  <Text style={styles.payerPickerLabel}>WHO IS PAYING ON BEHALF OF FAMILY?</Text>
+                  <Text style={styles.payerPickerLabel}>WHO IS PAYING ON BEHALF OF GROUP?</Text>
                   <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
@@ -407,7 +413,7 @@ export function SettleUpModal({
                           />
                           <Text style={[styles.payerChipText, active && styles.payerChipTextActive]}>
                             {m.name}
-                            {m.user_id === familyHeadUserId ? ' (Head)' : ''}
+                            {m.user_id === familyHeadUserId ? ' (Lead)' : ''}
                           </Text>
                         </Pressable>
                       );
@@ -526,13 +532,6 @@ export function SettleUpModal({
                       <Ionicons name={showQr ? 'chevron-up' : 'qr-code-outline'} size={15} color="#00E5FF" />
                       <Text style={styles.qrToggleText}>{showQr ? 'Hide QR Code' : 'Show Scannable QR Code'}</Text>
                     </Pressable>
-                    <Pressable
-                      style={styles.whatsAppBtn}
-                      onPress={handleSendReminder}
-                    >
-                      <Ionicons name="logo-whatsapp" size={15} color="#25D366" />
-                      <Text style={styles.whatsAppText}>Remind</Text>
-                    </Pressable>
                   </View>
 
                   {showQr && (
@@ -572,12 +571,26 @@ export function SettleUpModal({
                 </View>
               )}
 
+              {/* Universal Payment Reminder (available across all currencies) */}
+              <View style={{ marginBottom: 14 }}>
+                <Pressable
+                  style={[styles.whatsAppBtn, { justifyContent: 'center', paddingVertical: 11 }]}
+                  onPress={handleSendReminder}
+                >
+                  <Ionicons name="logo-whatsapp" size={16} color="#25D366" />
+                  <Text style={styles.whatsAppText}>Send Payment Reminder ({currency})</Text>
+                </Pressable>
+                {!isINR && upiStatus ? (
+                  <Text style={styles.upiStatusText}>{upiStatus}</Text>
+                ) : null}
+              </View>
+
               {/* Note Input */}
               <Text style={styles.inputLabel}>Note (Optional)</Text>
               <TextInput
                 value={note}
                 onChangeText={setNote}
-                placeholder="UPI payment / cash"
+                placeholder={isINR ? 'UPI payment / cash' : 'Bank transfer / cash / card'}
                 placeholderTextColor="#64748B"
                 style={styles.input}
                 maxLength={200}

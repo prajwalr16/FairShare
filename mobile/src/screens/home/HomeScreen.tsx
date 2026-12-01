@@ -24,6 +24,7 @@ import SkeletonLoader from '../../components/SkeletonLoader';
 import { initOfflineQueue } from '../../services/offlineQueue';
 import { Theme } from '../../theme/theme';
 import { formatCurrency } from '../../utils/currency';
+import { computePortfolioStatsByCurrency } from '../../utils/portfolioStats';
 import { registerPushNotificationToken } from '../../services/notificationService';
 import { batchAddMembers } from '../../services/memberService';
 import { hapticMedium, hapticSelection } from '../../utils/haptics';
@@ -122,37 +123,9 @@ export default function HomeScreen() {
     };
   }, [loadGroups]);
 
-  // Aggregate user's overall financial position across all groups
-  const portfolioStats = useMemo(() => {
-    let totalNet = 0;
-    let totalYouGet = 0;
-    let totalYouOwe = 0;
-    let overallSpend = 0;
-
-    groups.forEach((g) => {
-      const net = Number(g.user_net_balance ?? 0);
-      const totalExp = Number(g.total_expenses ?? 0);
-
-      totalNet += net;
-      overallSpend += totalExp;
-
-      if (net > 0.005) {
-        totalYouGet += net;
-      } else if (net < -0.005) {
-        totalYouOwe += Math.abs(net);
-      }
-    });
-
-    return {
-      totalNet,
-      totalYouGet,
-      totalYouOwe,
-      overallSpend,
-      isPositive: totalNet > 0.005,
-      isNegative: totalNet < -0.005,
-      isSettled: Math.abs(totalNet) <= 0.005,
-    };
-  }, [groups]);
+  // Aggregate user's overall financial position grouped safely by currency
+  const portfolioStats = useMemo(() => computePortfolioStatsByCurrency(groups), [groups]);
+  const primaryPortfolio = portfolioStats.primary;
 
   const filteredGroups = useMemo(
     () => (filter === 'All' ? groups : groups.filter((group) => group.type === filter)),
@@ -290,9 +263,9 @@ export default function HomeScreen() {
                     style={[
                       styles.heroGlowStrip,
                       {
-                        backgroundColor: portfolioStats.isPositive
+                        backgroundColor: primaryPortfolio.isPositive
                           ? Theme.colors.positive
-                          : portfolioStats.isNegative
+                          : primaryPortfolio.isNegative
                           ? Theme.colors.negative
                           : Theme.colors.primary,
                       },
@@ -302,7 +275,11 @@ export default function HomeScreen() {
                   {/* Top Row: Eyebrow + Active Circles Count */}
                   <View style={styles.heroEyebrowRow}>
                     <View style={styles.heroStatusDot} />
-                    <Text style={styles.heroEyebrow}>TOTAL BALANCE</Text>
+                    <Text style={styles.heroEyebrow}>
+                      {portfolioStats.hasMultipleCurrencies
+                        ? `TOTAL BALANCE (${primaryPortfolio.currency})`
+                        : 'TOTAL BALANCE'}
+                    </Text>
                     <View style={styles.activePill}>
                       <Text style={styles.activePillText}>{groups.length} {groups.length === 1 ? 'GROUP' : 'GROUPS'}</Text>
                     </View>
@@ -314,23 +291,23 @@ export default function HomeScreen() {
                       <Text
                         style={[
                           styles.heroAmount,
-                          portfolioStats.isPositive && styles.heroAmountPositive,
-                          portfolioStats.isNegative && styles.heroAmountNegative,
-                          portfolioStats.isSettled && styles.heroAmountSettled,
+                          primaryPortfolio.isPositive && styles.heroAmountPositive,
+                          primaryPortfolio.isNegative && styles.heroAmountNegative,
+                          primaryPortfolio.isSettled && styles.heroAmountSettled,
                         ]}
                         numberOfLines={1}
                         adjustsFontSizeToFit
                       >
-                        {portfolioStats.isPositive
-                          ? `+${formatCurrency(portfolioStats.totalNet, 'INR')}`
-                          : portfolioStats.isNegative
-                          ? `-${formatCurrency(Math.abs(portfolioStats.totalNet), 'INR')}`
-                          : formatCurrency(0, 'INR')}
+                        {primaryPortfolio.isPositive
+                          ? `+${formatCurrency(primaryPortfolio.totalNet, primaryPortfolio.currency)}`
+                          : primaryPortfolio.isNegative
+                          ? `-${formatCurrency(Math.abs(primaryPortfolio.totalNet), primaryPortfolio.currency)}`
+                          : formatCurrency(0, primaryPortfolio.currency)}
                       </Text>
                       <Text style={styles.heroPositionDesc}>
-                        {portfolioStats.isPositive
+                        {primaryPortfolio.isPositive
                           ? '✦ You are owed overall'
-                          : portfolioStats.isNegative
+                          : primaryPortfolio.isNegative
                           ? '✦ You owe in total'
                           : '✦ All settled up'}
                       </Text>
@@ -344,7 +321,7 @@ export default function HomeScreen() {
                           <Text style={styles.miniPodLabelGet}>GET</Text>
                         </View>
                         <Text style={styles.miniPodValueGet} numberOfLines={1}>
-                          {formatCurrency(portfolioStats.totalYouGet, 'INR')}
+                          {formatCurrency(primaryPortfolio.totalYouGet, primaryPortfolio.currency)}
                         </Text>
                       </View>
 
@@ -355,18 +332,35 @@ export default function HomeScreen() {
                           <Text style={styles.miniPodLabelOwe}>OWE</Text>
                         </View>
                         <Text style={styles.miniPodValueOwe} numberOfLines={1}>
-                          {formatCurrency(portfolioStats.totalYouOwe, 'INR')}
+                          {formatCurrency(primaryPortfolio.totalYouOwe, primaryPortfolio.currency)}
                         </Text>
                       </View>
                     </View>
                   </View>
+
+                  {portfolioStats.hasMultipleCurrencies && (
+                    <View style={styles.currencyChipsRow}>
+                      {portfolioStats.byCurrency.slice(1).map((bucket) => (
+                        <View key={bucket.currency} style={styles.currencyChip}>
+                          <Text style={styles.currencyChipText}>
+                            {bucket.currency}:{' '}
+                            {bucket.isPositive
+                              ? `+${formatCurrency(bucket.totalNet, bucket.currency)}`
+                              : bucket.isNegative
+                              ? `-${formatCurrency(Math.abs(bucket.totalNet), bucket.currency)}`
+                              : formatCurrency(0, bucket.currency)}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
 
                   {/* Elegant Financial Stats Footer */}
                   <View style={styles.heroBottomRow}>
                     <View style={styles.volumeRow}>
                       <Ionicons name="pie-chart-outline" size={13} color="#64748B" />
                       <Text style={styles.volumeText} numberOfLines={1}>
-                        Total spend: <Text style={styles.volumeAmount}>{formatCurrency(portfolioStats.overallSpend, 'INR')}</Text>
+                        Total spend: <Text style={styles.volumeAmount}>{formatCurrency(primaryPortfolio.overallSpend, primaryPortfolio.currency)}</Text>
                       </Text>
                     </View>
                     <View style={styles.activeCirclesPill}>
@@ -755,6 +749,25 @@ const styles = StyleSheet.create({
   },
   volumeAmount: {
     color: '#CBD5E1',
+    fontWeight: '700',
+  },
+  currencyChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8,
+  },
+  currencyChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.09)',
+  },
+  currencyChipText: {
+    color: '#CBD5E1',
+    fontSize: 10.5,
     fontWeight: '700',
   },
   activeCirclesPill: {

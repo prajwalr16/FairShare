@@ -7,20 +7,28 @@ import { apiRequest } from './apiClient';
  */
 export async function registerPushNotificationToken(): Promise<boolean> {
   try {
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined' && 'Notification' in window) {
-        if (Notification.permission === 'default') {
-          await Notification.requestPermission();
+      if (Platform.OS === 'web') {
+        if (typeof window !== 'undefined' && 'Notification' in window) {
+          if (Notification.permission === 'default') {
+            const permission = await Notification.requestPermission();
+            return permission === 'granted';
+          }
+          return Notification.permission === 'granted';
         }
+        return false;
       }
-      return true;
-    }
 
-    try {
-      const Notifications = require('expo-notifications');
-      const Device = require('expo-device');
+      let Notifications: any;
+      let Device: any;
+      try {
+        Notifications = require('expo-notifications');
+        Device = require('expo-device');
+      } catch {
+        // Optional native notification modules are not bundled in this build.
+        return false;
+      }
 
-      if (!Device.isDevice) {
+      if (!Device?.isDevice || typeof Notifications?.getPermissionsAsync !== 'function') {
         return false;
       }
 
@@ -47,11 +55,8 @@ export async function registerPushNotificationToken(): Promise<boolean> {
         });
         return true;
       }
-    } catch {
-      // Dev simulator skip
-    }
 
-    return true;
+      return false;
   } catch {
     return false;
   }

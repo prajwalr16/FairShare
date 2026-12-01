@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -16,9 +16,9 @@ from ..repositories.settlement_repository import list_settlements
 from ..schemas.balance import BalanceResponse
 from ..schemas.expense import ExpenseCreate, ExpenseDetails, ExpenseSummary, SUPPORTED_EXPENSE_CATEGORIES
 from ..schemas.group import (
-    AcceptInvitation, GroupCreate, GroupFinancialResponse, GroupOverview, GroupSettings,
+    AcceptInvitation, GroupBudgetUpdate, GroupCreate, GroupFinancialResponse, GroupOverview, GroupSettings,
     GroupSummary, GroupUpdate, InviteMember, MemberBatchCreate, MemberResponse,
-    PendingInvitation, RoleUpdate, UnclaimedMemberResponse,
+    PendingInvitation, RoleUpdate, TransferOwnership, UnclaimedMemberResponse,
 )
 from ..schemas.checklist import (
     ChecklistItemCreate,
@@ -45,8 +45,13 @@ from ..services.balance_service import compute_balances, compute_financial_snaps
 from ..services.debt_service import get_group_debts
 from ..services.expense_service import create_expense, delete_expense, get_details, list_group_expenses, update_expense
 from ..services.family_service import create_group_family, delete_group_family, list_group_families, update_group_family
-from ..services.group_service import create_group, delete_group, get_overview, get_settings, leave_group, list_groups, list_members, remove_member, update_role, update_settings
-from ..services.notification_service import notify_group_expense, notify_settlement, register_push_token
+from ..services.group_service import create_group, delete_group, get_overview, get_settings, leave_group, list_groups, list_members, remove_member, transfer_ownership, update_group_budget, update_role, update_settings
+from ..services.notification_service import (
+    notify_family_settlement_batch,
+    notify_group_expense,
+    notify_settlement,
+    register_push_token,
+)
 from ..services.permissions import get_group_and_role
 from ..services.invite_service import accept_invitation, batch_add_members, get_pending_invitation, get_unclaimed_members, invite_member
 from ..services.place_service import search_places
@@ -115,7 +120,7 @@ def groups(user: CurrentUser = Depends(get_current_user), session: Session = Dep
 
 @router.post("/groups", response_model=GroupSummary, status_code=status.HTTP_201_CREATED)
 def create_group_route(payload: GroupCreate, user=Depends(db_user), session: Session = Depends(get_db)):
-    return create_group(session, user, payload.name, payload.type, payload.currency, payload.description)
+    return create_group(session, user, payload.name, payload.type, payload.currency, payload.description, payload.budget)
 
 
 @router.get("/groups/{group_id}", response_model=GroupSummary)
@@ -141,8 +146,28 @@ def group_settings(group_id: UUID, user: CurrentUser = Depends(get_current_user)
 
 @router.patch("/groups/{group_id}", response_model=GroupSettings)
 def patch_group(group_id: UUID, payload: GroupUpdate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
-    update_settings(session, group_id, user.id, payload.name, payload.type, payload.currency, payload.description)
+    update_settings(
+        session,
+        group_id,
+        user.id,
+        payload.name,
+        payload.type,
+        payload.currency,
+        payload.description,
+        payload.budget,
+        update_budget_flag="budget" in payload.model_fields_set,
+    )
     return get_settings(session, group_id, user.id)
+
+
+@router.patch("/groups/{group_id}/budget", response_model=GroupSettings)
+def patch_group_budget(group_id: UUID, payload: GroupBudgetUpdate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
+    return update_group_budget(session, group_id, user.id, payload.budget)
+
+
+@router.post("/groups/{group_id}/transfer-ownership", response_model=GroupSettings)
+def transfer_group_ownership(group_id: UUID, payload: TransferOwnership, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
+    return transfer_ownership(session, group_id, user.id, payload.new_owner_id)
 
 
 @router.post("/groups/{group_id}/leave", status_code=status.HTTP_204_NO_CONTENT)
@@ -213,9 +238,17 @@ def expenses(group_id: UUID, limit: int | None = Query(default=None, ge=1, le=20
 
 @router.post("/groups/{group_id}/expenses", response_model=ExpenseSummary, status_code=status.HTTP_201_CREATED)
 @limiter.limit("60/minute")
-def create_expense_route(request: Request, group_id: UUID, payload: ExpenseCreate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
-    exp = create_expense(session, group_id, payload.title, payload.amount, payload.paid_by, payload.split_type, payload.category, payload.splits, user, payload.location_name, payload.journey_stop_id, payload.latitude, payload.longitude, payload.expense_date)
-    notify_group_expense(session, group_id, exp.paid_by, user.full_name or "Member", exp.title, exp.amount)
+def create_expense_route(request: Request, group_id: UUID, payload: ExpenseCreate, background_tasks: BackgroundTasks, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
+    exp = create_expense(session, group_id, payload.title, payload.amount, payload.paid_by, payload.split_type, payload.category, payload.splits, user, payload.location_name, payload.journey_stop_id, payload.latitude, payload.longitude, payload.expense_date, payload.notes)
+    notify_group_expense(
+        session,
+        group_id,
+        exp.paid_by,
+        user.full_name or "Member",
+        exp.title,
+        exp.amount,
+        background_tasks=background_tasks,
+    )
     return exp
 
 
@@ -227,7 +260,7 @@ def expense_detail(expense_id: UUID, user: CurrentUser = Depends(get_current_use
 
 @router.put("/expenses/{expense_id}", response_model=ExpenseSummary)
 def update_expense_route(expense_id: UUID, payload: ExpenseCreate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
-    return update_expense(session, expense_id, payload.title, payload.amount, payload.paid_by, payload.split_type, payload.category, payload.splits, user.id, payload.location_name, payload.journey_stop_id, payload.latitude, payload.longitude, payload.expense_date)
+    return update_expense(session, expense_id, payload.title, payload.amount, payload.paid_by, payload.split_type, payload.category, payload.splits, user.id, payload.location_name, payload.journey_stop_id, payload.latitude, payload.longitude, payload.expense_date, payload.notes)
 
 
 @router.delete("/expenses/{expense_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -253,15 +286,23 @@ def settlements(group_id: UUID, limit: int | None = Query(default=None, ge=1, le
 
 @router.post("/groups/{group_id}/settlements", response_model=SettlementResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("60/minute")
-def record_settlement_route(request: Request, group_id: UUID, payload: SettlementCreate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
+def record_settlement_route(request: Request, group_id: UUID, payload: SettlementCreate, background_tasks: BackgroundTasks, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
     st = create_settlement(session, group_id, payload.from_user_id, payload.to_user_id, payload.amount, payload.note, user.id)
-    notify_settlement(session, group_id, payload.from_user_id, user.full_name or "Member", payload.to_user_id, payload.amount)
+    notify_settlement(
+        session,
+        group_id,
+        payload.from_user_id,
+        user.full_name or "Member",
+        payload.to_user_id,
+        payload.amount,
+        background_tasks=background_tasks,
+    )
     return st
 
 
 @router.post("/groups/{group_id}/settlements/family", response_model=list[SettlementResponse], status_code=status.HTTP_201_CREATED)
 @limiter.limit("60/minute")
-def record_family_settlement_route(request: Request, group_id: UUID, payload: FamilySettlementCreate, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
+def record_family_settlement_route(request: Request, group_id: UUID, payload: FamilySettlementCreate, background_tasks: BackgroundTasks, user: CurrentUser = Depends(write_context), session: Session = Depends(get_db)):
     rows = create_family_settlement(
         session=session,
         group_id=group_id,
@@ -274,15 +315,13 @@ def record_family_settlement_route(request: Request, group_id: UUID, payload: Fa
         amount=payload.amount,
         note=payload.note,
     )
-    for row in rows:
-        notify_settlement(
-            session,
-            group_id,
-            row.paid_by_user_id or row.from_user_id,
-            getattr(row, "paid_by_name", None) or user.full_name or "Member",
-            row.to_user_id,
-            row.amount,
-        )
+    notify_family_settlement_batch(
+        session=session,
+        group_id=group_id,
+        fallback_payer_name=user.full_name or "Member",
+        rows=rows,
+        background_tasks=background_tasks,
+    )
     return rows
 
 

@@ -1,9 +1,11 @@
 import test, { describe, it } from 'node:test';
 import assert from 'node:assert';
 import {
+  buildDefaultInputs,
   calculateSplits,
   validateSplit,
   sharesTotal,
+  scaleExactSplitsForPayer,
   calculateProportionalAdditionalCharges,
   type SplitInput,
 } from './expenseCalculation.ts';
@@ -157,5 +159,48 @@ describe('expenseCalculation Unit Tests', () => {
     const allocated = calculateProportionalAdditionalCharges(itemShares, 0);
     assert.strictEqual(allocated[0].allocatedCharge, 0);
     assert.strictEqual(allocated[0].totalWithCharge, 50);
+  });
+
+  it('never dumps >1 paisa onto a single user in Equal splits for 6 or 12 people', () => {
+    for (const count of [6, 7, 12]) {
+      const inputs: SplitInput[] = Array.from({ length: count }, (_, idx) => ({
+        userId: `u${idx + 1}`,
+        value: 0,
+      }));
+      for (const amt of [100, 99.95, 247.19]) {
+        const res = calculateSplits('Equal', amt, inputs);
+        const vals = res.map((r) => r.amount);
+        assert.strictEqual(sharesTotal(res), amt);
+        const maxCents = Math.round(Math.max(...vals) * 100);
+        const minCents = Math.round(Math.min(...vals) * 100);
+        assert.ok(maxCents - minCents <= 1, `Expected <=1 cent diff for ${amt}/${count}, got ${maxCents - minCents}`);
+      }
+    }
+  });
+
+  it('builds default Percentage inputs without dumping remainder bps onto the last user', () => {
+    const userIds = ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'];
+    const pctInputs = buildDefaultInputs('Percentage', 1000, userIds);
+    const pctSum = Number(pctInputs.reduce((s, x) => s + x.value, 0).toFixed(2));
+    assert.strictEqual(pctSum, 100);
+    const bps = pctInputs.map((x) => Math.round(x.value * 100));
+    assert.strictEqual(Math.max(...bps) - Math.min(...bps), 1);
+  });
+
+  it('scales Exact splits cleanly for multi-payer without dumping rounding diff onto one user', () => {
+    const inputs: SplitInput[] = [
+      { userId: 'u1', value: 100 },
+      { userId: 'u2', value: 100 },
+      { userId: 'u3', value: 100 },
+      { userId: 'u4', value: 100 },
+      { userId: 'u5', value: 100 },
+      { userId: 'u6', value: 100 },
+    ];
+    const scaled = scaleExactSplitsForPayer(inputs, 100);
+    const vals = scaled.map((s) => s.value);
+    assert.strictEqual(Number(vals.reduce((a, b) => a + b, 0).toFixed(2)), 100);
+    const maxCents = Math.round(Math.max(...vals) * 100);
+    const minCents = Math.round(Math.min(...vals) * 100);
+    assert.strictEqual(maxCents - minCents, 1);
   });
 });

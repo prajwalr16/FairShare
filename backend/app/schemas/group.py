@@ -19,6 +19,7 @@ class GroupCreate(BaseModel):
     type: str = "Trip"
     currency: str = Field(default="INR", min_length=3, max_length=3)
     description: str | None = Field(default=None, max_length=500)
+    budget: Decimal | None = Field(default=None, ge=0)
 
     @field_validator("name")
     @classmethod
@@ -50,9 +51,31 @@ class GroupCreate(BaseModel):
         value = value.strip() if value else None
         return value or None
 
+    @field_validator("budget")
+    @classmethod
+    def validate_budget(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and value != value.quantize(Decimal("0.01")):
+            raise ValueError("Budget supports up to 2 decimal places.")
+        return value
+
 
 class GroupUpdate(GroupCreate):
     pass
+
+
+class GroupBudgetUpdate(BaseModel):
+    budget: Decimal | None = Field(default=None, ge=0)
+
+    @field_validator("budget")
+    @classmethod
+    def validate_budget(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and value != value.quantize(Decimal("0.01")):
+            raise ValueError("Budget supports up to 2 decimal places.")
+        return value
+
+
+class TransferOwnership(BaseModel):
+    new_owner_id: UUID
 
 
 class GroupSummary(APIModel):
@@ -62,6 +85,7 @@ class GroupSummary(APIModel):
     type: str
     currency: str
     description: str | None
+    budget: Decimal | None = None
     created_at: datetime
     updated_at: datetime | None = None
     user_net_balance: Decimal | None = None
@@ -166,6 +190,7 @@ class GroupOverview(APIModel):
     type: str
     currency: str
     description: str | None
+    budget: Decimal | None = None
     created_at: datetime
     is_owner: bool
     role: str

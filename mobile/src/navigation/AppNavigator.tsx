@@ -6,6 +6,13 @@ import * as Linking from 'expo-linking';
 import type { Session } from '@supabase/supabase-js';
 
 import { supabase } from '../config/supabase';
+import { setCacheUserScope, clearAllCachedData } from '../services/offlineStorage';
+import { clearGroupOverviewCache } from '../services/groupService';
+import { clearGroupMemberCache } from '../services/memberService';
+import { clearExpenseDetailsCache } from '../services/expenseService';
+import { clearTripCache } from '../services/tripService';
+import { clearRouteCache } from '../services/routeService';
+import { clearOfflineQueue, reloadOfflineQueueForUser } from '../services/offlineQueue';
 
 import WelcomeScreen from '../screens/auth/WelcomeScreen';
 import LoginScreen from '../screens/auth/LoginScreen';
@@ -58,7 +65,6 @@ const linking = {
       ForgotPassword: 'forgot-password',
       ResetPassword: 'reset-password',
       AcceptInvite: 'join',
-      Join: 'join',
       Home: 'home',
       Profile: 'profile',
       GroupDetails: 'group-details',
@@ -203,6 +209,10 @@ export default function AppNavigator() {
           console.warn('[FairShare] Failed to restore session:', error.message);
         }
 
+        setCacheUserScope(restoredSession?.user?.id ?? null);
+        if (restoredSession?.user?.id) {
+          void reloadOfflineQueueForUser();
+        }
         setSession(restoredSession ?? null);
       } finally {
         if (mounted) {
@@ -222,7 +232,21 @@ export default function AppNavigator() {
     } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
 
+      const nextUserId = nextSession?.user?.id ?? null;
+      setCacheUserScope(nextUserId);
       setSession(nextSession ?? null);
+
+      if (event === 'SIGNED_OUT') {
+        clearGroupOverviewCache();
+        clearGroupMemberCache();
+        clearExpenseDetailsCache();
+        clearTripCache();
+        clearRouteCache();
+        void clearAllCachedData();
+        void clearOfflineQueue(true);
+      } else if (nextUserId) {
+        void reloadOfflineQueueForUser();
+      }
 
       if (event === 'SIGNED_OUT' && navigationRef.isReady()) {
         navigationRef.reset({

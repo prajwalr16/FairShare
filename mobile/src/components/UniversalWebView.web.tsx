@@ -101,17 +101,13 @@ export const UniversalWebView = forwardRef<UniversalWebViewRef, UniversalWebView
         injectJavaScript: (code: string) => {
           try {
             const iframe = iframeRef.current;
-            if (!iframe?.contentWindow) return;
+            const doc = iframe?.contentDocument;
+            if (!doc) return;
 
-            const win = iframe.contentWindow as any;
-            if (typeof win.eval === 'function') {
-              win.eval(code);
-            } else if (iframe.contentDocument) {
-              const script = iframe.contentDocument.createElement('script');
-              script.textContent = code;
-              (iframe.contentDocument.head || iframe.contentDocument.body).appendChild(script);
-              script.remove();
-            }
+            const script = doc.createElement('script');
+            script.textContent = code;
+            (doc.head || doc.body || doc.documentElement).appendChild(script);
+            script.remove();
           } catch (err) {
             console.warn('[UniversalWebView.web] injectJavaScript failed:', err);
           }

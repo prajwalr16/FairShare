@@ -12,7 +12,7 @@ def test_single_alembic_head_and_ordered_migrations():
     config.set_main_option("script_location", str(root / "alembic"))
     scripts = ScriptDirectory.from_config(config)
 
-    assert scripts.get_heads() == ["0013_member_subgroups"]
+    assert scripts.get_heads() == ["0016_budget_notes_categories"]
 
     revisions = list(scripts.walk_revisions(base="base", head="heads"))
     assert {item.revision for item in revisions} >= {
@@ -29,6 +29,9 @@ def test_single_alembic_head_and_ordered_migrations():
         "0011_expense_previous_amount",
         "0012_trip_checklists",
         "0013_member_subgroups",
+        "0014_rebalance_equal_splits",
+        "0015_lockdown_postgrest",
+        "0016_budget_notes_categories",
     }
 
     # Keep the new migration attached to the existing linear chain.
@@ -40,6 +43,9 @@ def test_single_alembic_head_and_ordered_migrations():
     assert revision_map["0011_expense_previous_amount"].down_revision == "0010_placeholder_members"
     assert revision_map["0012_trip_checklists"].down_revision == "0011_expense_previous_amount"
     assert revision_map["0013_member_subgroups"].down_revision == "0012_trip_checklists"
+    assert revision_map["0014_rebalance_equal_splits"].down_revision == "0013_member_subgroups"
+    assert revision_map["0015_lockdown_postgrest"].down_revision == "0014_rebalance_equal_splits"
+    assert revision_map["0016_budget_notes_categories"].down_revision == "0015_lockdown_postgrest"
 
 
 def test_postgres_migration_smoke_marker():

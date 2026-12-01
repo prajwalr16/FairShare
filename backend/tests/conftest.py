@@ -36,7 +36,21 @@ def clean_db():
         from sqlalchemy import text
         with engine.begin() as connection:
             connection.execute(text(
-                'TRUNCATE TABLE public.expense_splits, public.expenses, public.settlements, public.group_members, public.groups, public.users RESTART IDENTITY CASCADE'
+                'TRUNCATE TABLE '
+                'public.push_tokens, '
+                'public.trip_checklist_user_status, '
+                'public.trip_checklists, '
+                'public.group_family_members, '
+                'public.group_families, '
+                'public.trip_stops, '
+                'public.trips, '
+                'public.expense_splits, '
+                'public.expenses, '
+                'public.settlements, '
+                'public.group_members, '
+                'public.groups, '
+                'public.users '
+                'RESTART IDENTITY CASCADE'
             ))
         yield
     else:

@@ -163,16 +163,19 @@ def allocate_weighted(target: Decimal, weights: list[tuple[UUID, Decimal]]) -> d
         return {}
 
     target_cents = int((target_m * 100).to_integral_value())
-    max_total_cents = sum(int((w * 100).to_integral_value()) for _, w in positive)
-    effective_target = min(target_cents, max_total_cents)
+    weight_cents = [(uid, int((w * 100).to_integral_value())) for uid, w in positive]
+    total_w_cents = sum(max_c for _, max_c in weight_cents)
+    if total_w_cents <= 0:
+        return {}
 
-    floors: list[tuple[UUID, int, Decimal, int]] = []
-    for uid, w in positive:
-        max_c = int((w * 100).to_integral_value())
-        exact = (Decimal(effective_target) * w) / total_w
-        floor_c = min(max_c, int(exact))
-        frac = exact - Decimal(floor_c)
-        floors.append((uid, floor_c, frac, max_c))
+    effective_target = min(target_cents, total_w_cents)
+
+    floors: list[tuple[UUID, int, int, int]] = []
+    for uid, max_c in weight_cents:
+        prod = effective_target * max_c
+        floor_c = min(max_c, prod // total_w_cents)
+        rem = prod % total_w_cents
+        floors.append((uid, floor_c, rem, max_c))
 
     allocated: dict[UUID, int] = {uid: floor_c for uid, floor_c, _, _ in floors}
     remaining = effective_target - sum(allocated.values())

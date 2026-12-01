@@ -242,13 +242,21 @@ describe('statementFormatter Utility Unit Tests', () => {
     assert.equal(indDir.debtRows[0].toName, 'Suresh');
     assert.equal(indDir.debtRows[0].amount, 120);
 
-    // Verify Excel & Printable HTML & Text carry Family Breakdown & Direct/Simplified labels
+    // Verify Excel & Printable HTML & Text carry Group Breakdown & Direct/Simplified labels
     const excelFamDir = generateGroupExcelHtml(buildFixture({ groupByFamily: true, simplifyDebts: false }));
-    assert.ok(excelFamDir.includes('Grouped by Family'));
+    assert.ok(excelFamDir.includes('Grouped by Group'));
     assert.ok(excelFamDir.includes('Direct Relationships'));
     assert.ok(excelFamDir.includes('Patel Family'));
     assert.ok(excelFamDir.includes('Suresh'));
     assert.ok(excelFamDir.includes('Alice ₹80.00 • Bob ₹60.00'));
+
+    // Verify optional date-range filter scopes exported expenses cleanly
+    const ranged = buildNormalizedStatement({
+      ...buildFixture({ groupByFamily: false, simplifyDebts: true }),
+      options: { groupByFamily: false, simplifyDebts: true, fromDate: '2026-12-01', toDate: '2026-12-31' },
+    });
+    assert.equal(ranged.expenseRows.length, 0);
+    assert.equal(ranged.totalExpense, 0);
 
     const textFamSimp = generateGroupTextReport(buildFixture({ groupByFamily: true, simplifyDebts: true }));
     assert.ok(textFamSimp.includes('Patel Family → Ramesh: ₹90.00'));

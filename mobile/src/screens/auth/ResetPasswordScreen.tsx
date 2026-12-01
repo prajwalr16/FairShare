@@ -33,8 +33,8 @@ export default function ResetPasswordScreen() {
       return setStatus({ type: 'error', message: 'Passwords do not match.' });
     }
 
-    if (password.length < 6) {
-      return setStatus({ type: 'error', message: 'Password must be at least 6 characters.' });
+    if (password.length < 8) {
+      return setStatus({ type: 'error', message: 'Password must be at least 8 characters.' });
     }
 
     setLoading(true);

@@ -9,6 +9,7 @@ from sqlalchemy import (
     Index,
     Numeric,
     String,
+    Text,
     Uuid,
     UniqueConstraint,
 )
@@ -30,7 +31,7 @@ class Expense(Base):
             name="ck_expenses_split_type",
         ),
         CheckConstraint(
-            "category IN ('Food', 'Fuel', 'Stay', 'Transport', 'Activities', 'Shopping', 'Bills', 'Other')",
+            "category IN ('Food', 'Fuel', 'Stay', 'Transport', 'Activities', 'Shopping', 'Bills', 'Groceries', 'Utilities', 'Supplies', 'Tickets', 'Other')",
             name="ck_expenses_category",
         ),
         Index("ix_expenses_group_location", "group_id", "journey_stop_id"),
@@ -48,6 +49,7 @@ class Expense(Base):
     paid_by: Mapped[uuid.UUID] = mapped_column(
         Uuid(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Optional expense location.
     # journey_stop_id links back to a Journey place when one was selected.

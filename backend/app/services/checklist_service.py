@@ -117,6 +117,25 @@ def get_group_checklists(
     )
 
 
+def _normalize_checklist_category(category: str | None) -> str:
+    clean = category.strip().title() if category else "General"
+    return clean if clean in CHECKLIST_CATEGORIES else "General"
+
+
+def _validate_active_assignee(session: Session, group_id: UUID, assigned_to: UUID | None) -> None:
+    if assigned_to is None:
+        return
+    is_member = session.scalar(
+        select(GroupMember.id).where(
+            GroupMember.group_id == group_id,
+            GroupMember.user_id == assigned_to,
+            GroupMember.status == "active",
+        )
+    )
+    if not is_member:
+        raise HTTPException(status_code=400, detail="Assignee is not an active member.")
+
+
 def create_checklist_item(
     session: Session,
     group_id: UUID,
@@ -130,9 +149,11 @@ def create_checklist_item(
     if not clean_title:
         raise HTTPException(status_code=400, detail="Item title is required.")
 
-    clean_category = payload.category.strip().title() if payload.category else "General"
+    clean_category = _normalize_checklist_category(payload.category)
     clean_scope = "group" if payload.scope.lower() == "group" else "personal"
     is_private = bool(payload.is_private) if clean_scope == "personal" else False
+    assigned_to = payload.assigned_to if clean_scope == "group" else None
+    _validate_active_assignee(session, group_id, assigned_to)
 
     item = TripChecklist(
         id=uuid4(),
@@ -142,7 +163,7 @@ def create_checklist_item(
         category=clean_category,
         scope=clean_scope,
         is_private=is_private,
-        assigned_to=payload.assigned_to if clean_scope == "group" else None,
+        assigned_to=assigned_to,
         is_packed_group=False,
     )
     session.add(item)
@@ -164,7 +185,7 @@ def batch_import_checklist_items(
         clean_title = it.title.strip()
         if not clean_title:
             continue
-        clean_category = it.category.strip().title() if it.category else "General"
+        clean_category = _normalize_checklist_category(it.category)
         clean_scope = "group" if it.scope.lower() == "group" else "personal"
         is_priv = bool(it.is_private) if clean_scope == "personal" else False
 
@@ -191,7 +212,7 @@ def toggle_checklist_status(
     checklist_id: UUID,
     user_id: UUID,
 ) -> bool:
-    get_group_and_role(session, group_id, user_id)
+    _, role = get_group_and_role(session, group_id, user_id)
 
     item = session.scalar(
         select(TripChecklist).where(
@@ -203,6 +224,9 @@ def toggle_checklist_status(
         raise HTTPException(status_code=404, detail="Checklist item not found.")
 
     if item.scope == "personal":
+        if item.is_private and item.created_by != user_id:
+            raise HTTPException(status_code=403, detail="You do not have permission to access this private item.")
+
         # Check personal status
         status = session.scalar(
             select(TripChecklistUserStatus).where(
@@ -227,7 +251,8 @@ def toggle_checklist_status(
         session.commit()
         return new_val
     else:
-        # Group item: group-wide pack toggle
+        # Group item: viewers cannot mutate shared group checklist state
+        require_permission(role, "money", "Viewers cannot update group checklist items.")
         item.is_packed_group = not item.is_packed_group
         session.commit()
         return item.is_packed_group
@@ -240,7 +265,8 @@ def assign_checklist_item(
     user_id: UUID,
     assigned_to: UUID | None,
 ) -> TripChecklist:
-    get_group_and_role(session, group_id, user_id)
+    _, role = get_group_and_role(session, group_id, user_id)
+    require_permission(role, "money", "Viewers cannot assign checklist items.")
 
     item = session.scalar(
         select(TripChecklist).where(
@@ -254,17 +280,7 @@ def assign_checklist_item(
     if item.scope != "group":
         raise HTTPException(status_code=400, detail="Only group items can be assigned.")
 
-    if assigned_to is not None:
-        # Verify assignee is active group member
-        is_member = session.scalar(
-            select(GroupMember.id).where(
-                GroupMember.group_id == group_id,
-                GroupMember.user_id == assigned_to,
-                GroupMember.status == "active",
-            )
-        )
-        if not is_member:
-            raise HTTPException(status_code=400, detail="Assignee is not an active member.")
+    _validate_active_assignee(session, group_id, assigned_to)
 
     item.assigned_to = assigned_to
     session.commit()
@@ -305,8 +321,7 @@ def update_checklist_item(
         item.title = cleaned
 
     if category is not None:
-        cat = category.strip()
-        item.category = cat if cat in CHECKLIST_CATEGORIES else "General"
+        item.category = _normalize_checklist_category(category)
 
     if scope is not None:
         sc = scope.strip().lower()
@@ -319,16 +334,7 @@ def update_checklist_item(
         item.is_private = bool(is_private) and (item.scope == "personal")
 
     if assigned_to_provided and item.scope == "group":
-        if assigned_to is not None:
-            is_member = session.scalar(
-                select(GroupMember.id).where(
-                    GroupMember.group_id == group_id,
-                    GroupMember.user_id == assigned_to,
-                    GroupMember.status == "active",
-                )
-            )
-            if not is_member:
-                raise HTTPException(status_code=400, detail="Assignee is not an active member.")
+        _validate_active_assignee(session, group_id, assigned_to)
         item.assigned_to = assigned_to
 
     session.commit()

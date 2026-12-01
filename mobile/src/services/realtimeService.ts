@@ -1,7 +1,15 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../config/supabase';
 
-export type RealtimeMutationType = 'expense' | 'settlement' | 'member' | 'settings' | 'general';
+export type RealtimeMutationType =
+  | 'expense'
+  | 'settlement'
+  | 'member'
+  | 'family'
+  | 'checklist'
+  | 'trip'
+  | 'settings'
+  | 'general';
 
 export type RealtimeGroupEvent = {
   groupId: string;
@@ -134,7 +142,64 @@ export function subscribeToGroupRealtime(
           });
         },
       )
-      // 4. Listen for fast broadcast events from fellow peers
+      // 4. Listen for PostgreSQL changes on family subgroups
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'group_families',
+          filter: `group_id=eq.${groupId}`,
+        },
+        (payload) => {
+          dispatchDebounced({
+            groupId,
+            type: 'family',
+            table: 'group_families',
+            eventType: payload.eventType as any,
+            timestamp: Date.now(),
+          });
+        },
+      )
+      // 5. Listen for PostgreSQL changes on trip checklists
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'trip_checklists',
+          filter: `group_id=eq.${groupId}`,
+        },
+        (payload) => {
+          dispatchDebounced({
+            groupId,
+            type: 'checklist',
+            table: 'trip_checklists',
+            eventType: payload.eventType as any,
+            timestamp: Date.now(),
+          });
+        },
+      )
+      // 6. Listen for PostgreSQL changes on trip configuration
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'trips',
+          filter: `group_id=eq.${groupId}`,
+        },
+        (payload) => {
+          dispatchDebounced({
+            groupId,
+            type: 'trip',
+            table: 'trips',
+            eventType: payload.eventType as any,
+            timestamp: Date.now(),
+          });
+        },
+      )
+      // 7. Listen for fast broadcast events from fellow peers
       .on('broadcast', { event: 'group_mutated' }, ({ payload }) => {
         if (payload?.groupId === groupId) {
           dispatchDebounced({
