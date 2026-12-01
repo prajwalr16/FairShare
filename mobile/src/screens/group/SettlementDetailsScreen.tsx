@@ -24,6 +24,7 @@ import {
   updateSettlement,
 } from '../../services/settlementService';
 import { formatCurrency } from '../../utils/currency';
+import { showAlert, showConfirm } from '../../utils/dialogs';
 
 function nameOf(member?: GroupMember | null) {
   return member?.display_name?.trim() || member?.full_name?.trim() || 'Member';
@@ -142,29 +143,24 @@ export default function SettlementDetailsScreen() {
   const confirmDelete = () => {
     if (!groupId || !settlement || busy) return;
 
-    Alert.alert(
-      'Delete settlement?',
-      'The outstanding debt will be recalculated after this payment is removed.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            setBusy(true);
-            const result = await deleteSettlement(groupId, settlement.id);
-            setBusy(false);
+    showConfirm({
+      title: 'Delete settlement?',
+      message: 'The outstanding debt will be recalculated after this payment is removed.',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        setBusy(true);
+        const result = await deleteSettlement(groupId, settlement.id);
+        setBusy(false);
 
-            if (result.error) {
-              Alert.alert('Unable to delete settlement', result.error.message);
-              return;
-            }
+        if (result.error) {
+          showAlert('Unable to delete settlement', result.error.message);
+          return;
+        }
 
-            navigation.goBack();
-          },
-        },
-      ],
-    );
+        navigation.goBack();
+      },
+    });
   };
 
   if (loading) {

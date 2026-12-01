@@ -34,6 +34,7 @@ import ExpenseDatePicker from '../../components/ExpenseDatePicker';
 import {
   buildDefaultInputs,
   calculateSplits,
+  scaleExactSplitsForPayer,
   sharesTotal,
   SplitInput,
   SplitType,
@@ -63,6 +64,7 @@ export default function AddExpenseScreen() {
     category?: ExpenseCategory;
     splitType?: SplitType;
     paidBy?: string;
+    notes?: string | null;
     locationName?: string | null;
     splits?: Array<{ userId: string; value: number }>;
   } | undefined;
@@ -81,6 +83,7 @@ export default function AddExpenseScreen() {
   const [payerPickerVisible, setPayerPickerVisible] = useState(false);
   const [categoryPickerVisible, setCategoryPickerVisible] = useState(false);
   const [category, setCategory] = useState<ExpenseCategory>(duplicateFrom?.category || 'Other');
+  const [notes, setNotes] = useState(duplicateFrom?.notes || '');
   const [currency, setCurrency] = useState('INR');
   const [tripStops, setTripStops] = useState<TripStop[]>([]);
   const [locationName, setLocationName] = useState(duplicateFrom?.locationName || '');
@@ -506,20 +509,14 @@ export default function AddExpenseScreen() {
       for (const p of activePayers) {
         const payerMember = members.find((m) => m.user_id === p.userId);
         const payerLabel = payerMember ? displayName(payerMember) : 'Payer';
-        const ratio = p.amount / amount;
 
-        const scaledSplits = effectiveInputs.map((item) => ({
-          userId: item.userId,
-          value: splitType === 'Exact' ? Number((item.value * ratio).toFixed(2)) : item.value,
-        }));
-
-        if (splitType === 'Exact') {
-          const scaledSum = scaledSplits.reduce((s, it) => s + it.value, 0);
-          const diff = Number((p.amount - scaledSum).toFixed(2));
-          if (diff !== 0 && scaledSplits.length > 0) {
-            scaledSplits[0].value = Number((scaledSplits[0].value + diff).toFixed(2));
-          }
-        }
+        const scaledSplits =
+          splitType === 'Exact'
+            ? scaleExactSplitsForPayer(effectiveInputs, Number(p.amount.toFixed(2)))
+            : effectiveInputs.map((item) => ({
+                userId: item.userId,
+                value: item.value,
+              }));
 
         const { error } = await createExpense({
           groupId,
@@ -529,6 +526,7 @@ export default function AddExpenseScreen() {
           splitType,
           category,
           splits: scaledSplits,
+          notes: notes.trim() || null,
           locationName: locationName.trim() || null,
           journeyStopId,
           latitude: locationLatitude,
@@ -559,6 +557,7 @@ export default function AddExpenseScreen() {
       splitType,
       category,
       splits: effectiveInputs,
+      notes: notes.trim() || null,
       locationName: locationName.trim() || null,
       journeyStopId,
       latitude: locationLatitude,
@@ -865,6 +864,20 @@ export default function AddExpenseScreen() {
             />
 
             <View style={styles.section}>
+              <Text style={styles.label}>Notes (Optional)</Text>
+              <TextInput
+                value={notes}
+                onChangeText={setNotes}
+                placeholder="Add invoice number, receipt note, or context..."
+                placeholderTextColor="#64748B"
+                style={[styles.input, { minHeight: 68, textAlignVertical: 'top', paddingTop: 12 }]}
+                multiline
+                maxLength={500}
+                editable={!saving}
+              />
+            </View>
+
+            <View style={styles.section}>
               <Text style={styles.label}>Split type</Text>
               <ScrollView
                 horizontal
@@ -974,7 +987,7 @@ export default function AddExpenseScreen() {
                         onPress={() => toggleFamilySelection(fam)}
                       >
                         <Ionicons
-                          name="home"
+                          name="people"
                           size={12}
                           color={allFamSelected ? '#FFFFFF' : famColor.accent}
                         />

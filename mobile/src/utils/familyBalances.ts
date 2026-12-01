@@ -1,3 +1,5 @@
+import { getCurrencyLocale } from './currencyLocale.js';
+
 export interface MemberBreakdownLike {
   user_id: string;
   name: string;
@@ -45,7 +47,7 @@ function roundCents(value: number): number {
 function formatBreakdownCurrency(value: number, currency?: string | null): string {
   const code = (currency || 'INR').trim().toUpperCase();
   try {
-    return new Intl.NumberFormat('en-IN', {
+    return new Intl.NumberFormat(getCurrencyLocale(code), {
       style: 'currency',
       currency: code,
       minimumFractionDigits: 2,
@@ -114,9 +116,10 @@ export function calculateFamilySettlePreview(
     if (item.weightCents <= 0) {
       return { floorC: 0, frac: 0, maxC: 0 };
     }
-    const exact = (effectiveTarget * item.weightCents) / totalWeightCents;
-    const floorC = Math.min(item.weightCents, Math.floor(exact + 1e-9));
-    return { floorC, frac: exact - floorC, maxC: item.weightCents };
+    const prod = effectiveTarget * item.weightCents;
+    const floorC = Math.min(item.weightCents, Math.floor(prod / totalWeightCents));
+    const rem = prod - floorC * totalWeightCents;
+    return { floorC, frac: rem, maxC: item.weightCents };
   });
 
   const allocated = floors.map((f) => f.floorC);

@@ -99,7 +99,7 @@ def _resolve_settlement_entity(
             select(GroupFamily).where(GroupFamily.id == family_id, GroupFamily.group_id == group_id)
         )
         if family is None:
-            raise HTTPException(status_code=404, detail=f"{role_label} family not found.")
+            raise HTTPException(status_code=404, detail=f"{role_label} group not found.")
         raw_member_uids = list(
             session.scalars(
                 select(GroupFamilyMember.user_id).where(GroupFamilyMember.family_id == family_id)
@@ -116,11 +116,11 @@ def _resolve_settlement_entity(
         )
         member_uids = [uid for uid in active_uids if uid is not None]
         if not member_uids:
-            raise HTTPException(status_code=400, detail=f"{role_label} family has no active members.")
+            raise HTTPException(status_code=400, detail=f"{role_label} group has no active members.")
         return member_uids, family.name
 
     if user_id is None:
-        raise HTTPException(status_code=400, detail=f"{role_label} family or user must be provided.")
+        raise HTTPException(status_code=400, detail=f"{role_label} group or user must be provided.")
 
     is_active = session.scalar(
         select(GroupMember.user_id).where(
@@ -256,7 +256,7 @@ def delete_settlement_batch(session: Session, group_id: UUID, batch_id: UUID, ca
         ).all()
     )
     if not rows:
-        raise HTTPException(status_code=404, detail="Family settlement batch not found.")
+        raise HTTPException(status_code=404, detail="Group settlement batch not found.")
 
     allowed_creators = {row.created_by for row in rows if row.created_by} | {group.owner_id}
     if caller_id not in allowed_creators:

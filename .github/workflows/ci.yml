@@ -30,6 +30,7 @@ jobs:
       DATABASE_URL: postgresql+psycopg://fairshare:fairshare@localhost:5432/fairshare
       FAIRSHARE_TEST_DATABASE_URL: postgresql+psycopg://fairshare:fairshare@localhost:5432/fairshare
       FAIRSHARE_REUSE_SCHEMA: '1'
+      FAIRSHARE_POSTGRES_MIGRATION_OK: '1'
       SUPABASE_URL: https://test.supabase.co
       SUPABASE_PUBLISHABLE_KEY: test-publishable-key
       SUPABASE_SECRET_KEY: test-secret-key
@@ -46,7 +47,7 @@ jobs:
       - run: alembic upgrade head
       - name: Verify migrated schema
         run: >-
-          python -c "from sqlalchemy import create_engine, inspect; e=create_engine(__import__('os').environ['DATABASE_URL']); i=inspect(e); required={'users','groups','group_members','expenses','expense_splits','settlements'}; assert required.issubset(set(i.get_table_names(schema='public'))); print('PostgreSQL migration schema OK')"
+          python -c "from sqlalchemy import create_engine, inspect; e=create_engine(__import__('os').environ['DATABASE_URL']); i=inspect(e); required={'users','groups','group_members','expenses','expense_splits','settlements','trips','trip_stops','push_tokens','trip_checklists','trip_checklist_user_status','group_families','group_family_members'}; assert required.issubset(set(i.get_table_names(schema='public'))); print('PostgreSQL migration schema OK')"
       - run: pytest -q
 
   backend-sqlite: 

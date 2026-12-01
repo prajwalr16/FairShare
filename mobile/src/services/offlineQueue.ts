@@ -1,11 +1,17 @@
 import NetInfo, { NetInfoState } from '@react-native-community/netinfo';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
-import { apiRequest } from './apiClient';
+import { apiRequest, registerSignOutCleanup } from './apiClient';
+import { getCacheUserScope } from './offlineStorage';
 import { invalidateGroupOverview } from './groupService';
 import { broadcastGroupMutation } from './realtimeService';
+import { isRetryableOfflineError, mergeFlushedQueue } from '../utils/offlineQueueUtils';
 
-const OUTBOX_STORAGE_KEY = 'fairshare:offline_outbox:v1';
+const OUTBOX_STORAGE_PREFIX = 'fairshare:offline_outbox:v2:';
+
+function getOutboxStorageKey(): string {
+  return `${OUTBOX_STORAGE_PREFIX}${getCacheUserScope()}`;
+}
 
 export type OutboxActionType = 'create_expense' | 'record_settlement';
 
@@ -49,22 +55,55 @@ function notifyListeners() {
   });
 }
 
+let loadedScope: string | null = null;
+let listenersBound = false;
+
+async function loadQueueForCurrentScope(): Promise<void> {
+  const scope = getCacheUserScope();
+  loadedScope = scope;
+  try {
+    const raw = await AsyncStorage.getItem(getOutboxStorageKey());
+    outboxQueue = raw ? (JSON.parse(raw) as OutboxMutation[]) : [];
+  } catch {
+    outboxQueue = [];
+  }
+  notifyListeners();
+}
+
+export async function clearOfflineQueue(removePersisted = true): Promise<void> {
+  outboxQueue = [];
+  isSyncing = false;
+  if (removePersisted) {
+    try {
+      await AsyncStorage.removeItem(getOutboxStorageKey());
+    } catch {
+      // Ignore error
+    }
+  }
+  notifyListeners();
+}
+
+export async function reloadOfflineQueueForUser(): Promise<void> {
+  const scope = getCacheUserScope();
+  if (loadedScope !== scope) {
+    await loadQueueForCurrentScope();
+  }
+}
+
 /**
  * Initialize offline outbox and network listener.
  */
 export async function initOfflineQueue(): Promise<void> {
-  if (initialized) return;
-  initialized = true;
-
-  // 1. Load persisted outbox mutations
-  try {
-    const raw = await AsyncStorage.getItem(OUTBOX_STORAGE_KEY);
-    if (raw) {
-      outboxQueue = JSON.parse(raw);
-    }
-  } catch {
-    outboxQueue = [];
+  const scope = getCacheUserScope();
+  if (!initialized || loadedScope !== scope) {
+    initialized = true;
+    await loadQueueForCurrentScope();
   }
+
+  if (listenersBound) return;
+  listenersBound = true;
+
+  registerSignOutCleanup(() => clearOfflineQueue(true));
 
   // 2. Set initial online state
   if (Platform.OS === 'web' && typeof navigator !== 'undefined') {
@@ -131,7 +170,7 @@ export function subscribeToNetworkStatus(
  */
 async function persistQueue(): Promise<void> {
   try {
-    await AsyncStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(outboxQueue));
+    await AsyncStorage.setItem(getOutboxStorageKey(), JSON.stringify(outboxQueue));
   } catch {
     // Non-blocking error
   }
@@ -170,12 +209,15 @@ export async function flushOfflineQueue(): Promise<{ synced: number; failed: num
   isSyncing = true;
   notifyListeners();
 
+  const snapshot = [...outboxQueue];
+  const snapshotIds = new Set(snapshot.map((entry) => entry.id));
+
   let synced = 0;
   let failed = 0;
   const remaining: OutboxMutation[] = [];
   const affectedGroups = new Set<string>();
 
-  for (const item of outboxQueue) {
+  for (const item of snapshot) {
     try {
       await apiRequest(item.endpoint, {
         method: item.method,
@@ -188,15 +230,14 @@ export async function flushOfflineQueue(): Promise<{ synced: number; failed: num
       console.warn(`[OfflineQueue] Sync failed for ${item.type}:`, error?.message);
       item.retries += 1;
 
-      // Keep if network error and under 5 retries
-      if (item.retries < 5) {
+      if (isRetryableOfflineError(error) && item.retries < 5) {
         remaining.push(item);
       }
       failed++;
     }
   }
 
-  outboxQueue = remaining;
+  outboxQueue = mergeFlushedQueue(outboxQueue, snapshotIds, remaining);
   await persistQueue();
 
   isSyncing = false;

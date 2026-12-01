@@ -9,7 +9,7 @@ from sqlalchemy import exists, func, select, text
 from sqlalchemy.orm import Session
 
 from ..core.security import set_database_user_context
-from ..models import Expense, ExpenseSplit, Group, GroupMember, Settlement, User
+from ..models import Expense, ExpenseSplit, Group, GroupMember, Settlement, Trip, User
 from ..repositories.group_repository import list_groups_for_user
 from .balance_service import compute_balances, compute_group_overview_financial, money, simplify_balances
 from .family_service import remove_user_from_group_families
@@ -19,7 +19,15 @@ SUPPORTED_GROUP_TYPES = {"Trip", "Home", "Friends", "Office", "Other"}
 SUPPORTED_ROLES = {"admin", "member", "viewer"}
 
 
-def create_group(session: Session, caller: User, name: str, group_type: str, currency: str, description: str | None) -> Group:
+def create_group(
+    session: Session,
+    caller: User,
+    name: str,
+    group_type: str,
+    currency: str,
+    description: str | None,
+    budget: Decimal | None = None,
+) -> Group:
     clean_name = name.strip()
     clean_type = group_type.strip()
     clean_currency = currency.strip().upper()
@@ -31,7 +39,14 @@ def create_group(session: Session, caller: User, name: str, group_type: str, cur
     if len(clean_currency) != 3 or not clean_currency.isalpha():
         raise HTTPException(status_code=400, detail="Currency must be a valid 3-letter code.")
 
-    group = Group(owner_id=caller.id, name=clean_name, type=clean_type, currency=clean_currency, description=clean_description or None)
+    group = Group(
+        owner_id=caller.id,
+        name=clean_name,
+        type=clean_type,
+        currency=clean_currency,
+        description=clean_description or None,
+        budget=money(budget) if budget is not None else None,
+    )
     session.add(group)
     session.flush()
 
@@ -131,8 +146,8 @@ def get_settings(session: Session, group_id: UUID, user_id: UUID) -> dict:
     group, role = get_group_and_role(session, group_id, user_id)
     return {
         "id": group.id, "owner_id": group.owner_id, "name": group.name, "type": group.type,
-        "currency": group.currency, "description": group.description, "created_at": group.created_at,
-        "is_owner": group.owner_id == user_id, "role": role,
+        "currency": group.currency, "description": group.description, "budget": group.budget,
+        "created_at": group.created_at, "is_owner": group.owner_id == user_id, "role": role,
     }
 
 
@@ -179,19 +194,38 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
         user_ids AS (
             SELECT user_id FROM totals_by_user
             UNION
+            SELECT gm_all.user_id
+            FROM public.group_members gm_all
+            WHERE gm_all.group_id = :group_id
+              AND gm_all.status = 'active'
+              AND gm_all.user_id IS NOT NULL
+            UNION
+            SELECT g_owner.owner_id
+            FROM public.groups g_owner
+            WHERE g_owner.id = :group_id
+            UNION
             SELECT CAST(:user_id AS uuid)
         ),
         balances AS (
             SELECT
                 ui.user_id,
-                u.full_name,
+                COALESCE(NULLIF(gm_meta.display_name, ''), u.full_name) AS full_name,
                 u.email,
+                CASE
+                    WHEN ui.user_id = g_meta.owner_id THEN 'owner'
+                    ELSE COALESCE(NULLIF(gm_meta.role, ''), 'former_member')
+                END AS role,
                 COALESCE(t.paid, 0)::numeric AS total_paid,
                 COALESCE(t.owed, 0)::numeric AS total_owed,
                 (COALESCE(t.paid, 0) - COALESCE(t.owed, 0) + COALESCE(t.sent, 0) - COALESCE(t.received, 0))::numeric AS net_balance
             FROM user_ids ui
+            JOIN public.groups g_meta ON g_meta.id = :group_id
             LEFT JOIN totals_by_user t ON t.user_id = ui.user_id
             LEFT JOIN public.users u ON u.id = ui.user_id
+            LEFT JOIN public.group_members gm_meta
+              ON gm_meta.group_id = :group_id
+             AND gm_meta.user_id = ui.user_id
+             AND gm_meta.status = 'active'
         ),
         recent_expenses AS (
             SELECT COALESCE(jsonb_agg(
@@ -203,6 +237,7 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
                     'split_type', e.split_type,
                     'category', e.category,
                     'paid_by', e.paid_by,
+                    'notes', e.notes,
                     'location_name', e.location_name,
                     'journey_stop_id', e.journey_stop_id,
                     'latitude', e.latitude,
@@ -221,6 +256,7 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
                     split_type,
                     category,
                     paid_by,
+                    notes,
                     location_name,
                     journey_stop_id,
                     latitude,
@@ -240,15 +276,13 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
                     'user_id', b.user_id,
                     'full_name', b.full_name,
                     'email', CASE WHEN b.user_id = CAST(:user_id AS uuid) THEN b.email ELSE NULL END,
-                    'role', CASE WHEN b.user_id = g.owner_id THEN 'owner' ELSE 'member' END,
+                    'role', b.role,
                     'total_paid', b.total_paid,
                     'total_owed', b.total_owed,
                     'net_balance', b.net_balance
                 ) ORDER BY CASE WHEN b.user_id = CAST(:user_id AS uuid) THEN 0 ELSE 1 END, lower(COALESCE(b.full_name, ''))
             ), '[]'::jsonb) AS data
             FROM balances b
-            CROSS JOIN public.groups g
-            WHERE g.id = :group_id
         ),
         recent_settlements AS (
             SELECT COALESCE(jsonb_agg(
@@ -282,7 +316,7 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
             LEFT JOIN public.users up ON up.id = s.paid_by_user_id
         )
         SELECT
-            g.id, g.owner_id, g.name, g.type, g.currency, g.description, g.created_at,
+            g.id, g.owner_id, g.name, g.type, g.currency, g.description, g.budget, g.created_at,
             CASE WHEN g.owner_id = CAST(:user_id AS uuid) THEN 'owner' ELSE gm.role END AS role,
             bj.data AS balances,
             re.data AS recent_expenses,
@@ -331,6 +365,7 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
         "type": row["type"],
         "currency": row["currency"],
         "description": row["description"],
+        "budget": row["budget"],
         "created_at": row["created_at"],
         "is_owner": str(row["owner_id"]) == str(user_id),
         "role": row["role"] if row["role"] in {"owner", "admin", "member", "viewer"} else "member",
@@ -357,14 +392,31 @@ def get_overview(session: Session, group_id: UUID, user_id: UUID) -> dict:
     from ..repositories.settlement_repository import list_settlements
     return {
         "id": group.id, "owner_id": group.owner_id, "name": group.name, "type": group.type,
-        "currency": group.currency, "description": group.description, "created_at": group.created_at,
+        "currency": group.currency, "description": group.description, "budget": group.budget,
+        "created_at": group.created_at,
         "is_owner": group.owner_id == user_id, "role": role, "current_user_balance": current,
         "top_debts": financial["simplified"][:3], "recent_expenses": list_expenses(session, group_id, limit=5),
         "recent_settlements": list_settlements(session, group_id, limit=5),
     }
 
 
-def update_settings(session: Session, group_id: UUID, user_id: UUID, name: str, group_type: str, currency: str, description: str | None) -> Group:
+def _sync_trip_budget(session: Session, group_id: UUID, budget: Decimal | None) -> None:
+    trip = session.scalar(select(Trip).where(Trip.group_id == group_id))
+    if trip is not None:
+        trip.budget = budget
+
+
+def update_settings(
+    session: Session,
+    group_id: UUID,
+    user_id: UUID,
+    name: str,
+    group_type: str,
+    currency: str,
+    description: str | None,
+    budget: Decimal | None = None,
+    update_budget_flag: bool = False,
+) -> Group:
     group, role = get_group_and_role(session, group_id, user_id)
     require_permission(role, "settings", "Only the group owner can edit group settings.")
     clean_name = name.strip(); clean_type = group_type.strip(); clean_currency = currency.strip().upper(); clean_description = description.strip() if description else None
@@ -379,7 +431,83 @@ def update_settings(session: Session, group_id: UUID, user_id: UUID, name: str, 
         has_financial = has_financial or session.scalar(select(Settlement.id).where(Settlement.group_id == group_id).limit(1)) is not None
         if has_financial: raise HTTPException(status_code=409, detail="Base currency cannot be changed after expenses or settlements have been recorded.")
     group.name = clean_name; group.type = clean_type; group.currency = clean_currency; group.description = clean_description or None
+    if update_budget_flag:
+        normalized_budget = money(budget) if budget is not None else None
+        group.budget = normalized_budget
+        _sync_trip_budget(session, group_id, normalized_budget)
     session.commit(); return group
+
+
+def update_group_budget(
+    session: Session,
+    group_id: UUID,
+    user_id: UUID,
+    budget: Decimal | None,
+) -> dict:
+    group, role = get_group_and_role(session, group_id, user_id)
+    if role not in {"owner", "admin"}:
+        raise HTTPException(status_code=403, detail="Only the group owner or an admin can update the group budget.")
+    normalized_budget = money(budget) if budget is not None else None
+    group.budget = normalized_budget
+    _sync_trip_budget(session, group_id, normalized_budget)
+    session.commit()
+    return get_settings(session, group_id, user_id)
+
+
+def transfer_ownership(
+    session: Session,
+    group_id: UUID,
+    caller_id: UUID,
+    new_owner_id: UUID,
+) -> dict:
+    group, role = get_group_and_role(session, group_id, caller_id)
+    require_permission(role, "settings", "Only the current group owner can transfer ownership.")
+    if new_owner_id == group.owner_id:
+        raise HTTPException(status_code=400, detail="This member is already the group owner.")
+
+    new_owner_member = session.scalar(
+        select(GroupMember).where(
+            GroupMember.group_id == group_id,
+            GroupMember.user_id == new_owner_id,
+            GroupMember.status == "active",
+        )
+    )
+    if new_owner_member is None:
+        raise HTTPException(status_code=404, detail="Selected user is not an active member of this group.")
+    if new_owner_member.is_placeholder:
+        raise HTTPException(
+            status_code=400,
+            detail="Ownership can only be transferred to a signed-up member who has joined the group.",
+        )
+
+    if session.bind is not None and session.bind.dialect.name == "postgresql":
+        set_database_user_context(session, caller_id)
+
+    old_owner_member = session.scalar(
+        select(GroupMember).where(
+            GroupMember.group_id == group_id,
+            GroupMember.user_id == group.owner_id,
+        )
+    )
+    if old_owner_member is not None:
+        old_owner_member.role = "admin"
+        old_owner_member.status = "active"
+    else:
+        owner_user = session.get(User, group.owner_id)
+        session.add(
+            GroupMember(
+                group_id=group_id,
+                user_id=group.owner_id,
+                email=((owner_user.email if owner_user else None) or "").strip().lower(),
+                role="admin",
+                status="active",
+            )
+        )
+
+    new_owner_member.role = "owner"
+    group.owner_id = new_owner_id
+    session.commit()
+    return get_settings(session, group_id, caller_id)
 
 
 def list_members(session: Session, group_id: UUID, user_id: UUID) -> list[dict]:

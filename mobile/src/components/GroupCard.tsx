@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Theme } from '../theme/theme';
 import { formatCurrency } from '../utils/currency';
 import { GroupSummary } from '../services/groupService';
+import { BudgetMeterCard } from './BudgetMeterCard';
 
 const categoryConfig: Record<string, { icon: keyof typeof Ionicons.glyphMap; color: string; bg: string }> = {
   Trip: { icon: 'airplane', color: '#00E5FF', bg: 'rgba(0, 229, 255, 0.15)' },
@@ -144,6 +145,13 @@ export default function GroupCard({ group, onPress }: Props) {
             />
           </View>
         </View>
+
+        <BudgetMeterCard
+          budget={group?.budget}
+          spent={totalExpNum}
+          currency={currency}
+          compact
+        />
 
         {group?.description?.trim() ? (
           <View style={styles.descriptionRow}>

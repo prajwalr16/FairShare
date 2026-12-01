@@ -8,6 +8,10 @@ export const EXPENSE_CATEGORIES = [
   'Activities',
   'Shopping',
   'Bills',
+  'Groceries',
+  'Utilities',
+  'Supplies',
+  'Tickets',
   'Other',
 ] as const;
 
@@ -24,5 +28,9 @@ export const EXPENSE_CATEGORY_ICONS: Record<
   Activities: 'ticket-outline',
   Shopping: 'cart-outline',
   Bills: 'receipt-outline',
+  Groceries: 'basket-outline',
+  Utilities: 'flash-outline',
+  Supplies: 'construct-outline',
+  Tickets: 'pricetag-outline',
   Other: 'ellipsis-horizontal-circle-outline',
 };

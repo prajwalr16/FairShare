@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Switch,
   Text,
+  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -76,6 +77,9 @@ export function ExportStatementModal({
 
   const [groupByFamily, setGroupByFamily] = useState(initialGroupByFamily);
   const [simplifyDebts, setSimplifyDebts] = useState(initialSimplifyDebts);
+  const [dateRangeMode, setDateRangeMode] = useState<'all' | 'month' | '30d' | 'custom'>('all');
+  const [fromDateInput, setFromDateInput] = useState('');
+  const [toDateInput, setToDateInput] = useState('');
 
   const [activeAction, setActiveAction] = useState<'excel' | 'csv' | 'pdf' | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -94,6 +98,9 @@ export function ExportStatementModal({
     setFullFamilyDebts(familyDebts);
     setGroupByFamily(initialGroupByFamily);
     setSimplifyDebts(initialSimplifyDebts);
+    setDateRangeMode('all');
+    setFromDateInput('');
+    setToDateInput('');
     setStatusMessage(null);
     setStatusIsError(false);
 
@@ -157,6 +164,28 @@ export function ExportStatementModal({
     [fullFamilies.length, fullFamilyBalances, fullFamilyDebts.direct.length, fullFamilyDebts.simplified.length],
   );
 
+  const effectiveDateRange = useMemo(() => {
+    const today = new Date();
+    const toIso = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (dateRangeMode === 'month') {
+      const start = new Date(today.getFullYear(), today.getMonth(), 1);
+      return { fromDate: toIso(start), toDate: toIso(today) };
+    }
+    if (dateRangeMode === '30d') {
+      const start = new Date(today.getTime() - 29 * 86400000);
+      return { fromDate: toIso(start), toDate: toIso(today) };
+    }
+    if (dateRangeMode === 'custom') {
+      const isoRx = /^\d{4}-\d{2}-\d{2}$/;
+      return {
+        fromDate: isoRx.test(fromDateInput.trim()) ? fromDateInput.trim() : null,
+        toDate: isoRx.test(toDateInput.trim()) ? toDateInput.trim() : null,
+      };
+    }
+    return { fromDate: null, toDate: null };
+  }, [dateRangeMode, fromDateInput, toDateInput]);
+
   const statementPayload: StatementData | null = useMemo(() => {
     if (!group) return null;
     return {
@@ -173,9 +202,13 @@ export function ExportStatementModal({
       options: {
         groupByFamily: hasFamilies ? groupByFamily : false,
         simplifyDebts,
+        fromDate: effectiveDateRange.fromDate,
+        toDate: effectiveDateRange.toDate,
       },
     };
   }, [
+    effectiveDateRange.fromDate,
+    effectiveDateRange.toDate,
     fullBalances,
     fullDebts.direct,
     fullDebts.simplified,
@@ -344,10 +377,10 @@ export function ExportStatementModal({
               {hasFamilies && (
                 <View style={styles.filterRow}>
                   <View style={styles.filterTextWrap}>
-                    <Text style={styles.filterTitle}>Group by Family</Text>
+                    <Text style={styles.filterTitle}>Group by Member Group</Text>
                     <Text style={styles.filterDesc}>
                       {groupByFamily
-                        ? 'Combine balances & show family member breakdowns'
+                        ? 'Combine balances & show member group breakdowns'
                         : 'Export individual member balances & debts'}
                     </Text>
                   </View>
@@ -381,6 +414,90 @@ export function ExportStatementModal({
                   trackColor={{ false: '#334155', true: '#00E5FF' }}
                   thumbColor="#FFFFFF"
                 />
+              </View>
+
+              <View style={styles.filterRowBorder}>
+                <Text style={styles.filterTitle}>Date Range</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 6, marginTop: 8 }}
+                >
+                  {([
+                    ['all', 'All Time'],
+                    ['month', 'This Month'],
+                    ['30d', 'Last 30 Days'],
+                    ['custom', 'Custom'],
+                  ] as const).map(([modeKey, label]) => {
+                    const active = dateRangeMode === modeKey;
+                    return (
+                      <Pressable
+                        key={modeKey}
+                        onPress={() => {
+                          void hapticSelection();
+                          setDateRangeMode(modeKey);
+                        }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 10,
+                          borderWidth: 1,
+                          borderColor: active ? '#00E5FF' : 'rgba(255,255,255,0.1)',
+                          backgroundColor: active ? 'rgba(0,229,255,0.14)' : '#06090F',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: active ? '#00E5FF' : '#94A3B8',
+                            fontSize: 11,
+                            fontWeight: active ? '800' : '600',
+                          }}
+                        >
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+
+                {dateRangeMode === 'custom' && (
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                    <TextInput
+                      value={fromDateInput}
+                      onChangeText={setFromDateInput}
+                      placeholder="From YYYY-MM-DD"
+                      placeholderTextColor="#64748B"
+                      style={{
+                        flex: 1,
+                        backgroundColor: '#06090F',
+                        color: '#FFFFFF',
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: 'rgba(255,255,255,0.1)',
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
+                        fontSize: 12,
+                      }}
+                    />
+                    <TextInput
+                      value={toDateInput}
+                      onChangeText={setToDateInput}
+                      placeholder="To YYYY-MM-DD"
+                      placeholderTextColor="#64748B"
+                      style={{
+                        flex: 1,
+                        backgroundColor: '#06090F',
+                        color: '#FFFFFF',
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: 'rgba(255,255,255,0.1)',
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
+                        fontSize: 12,
+                      }}
+                    />
+                  </View>
+                )}
               </View>
             </View>
 

@@ -1,5 +1,12 @@
 import { apiRequest } from './apiClient';
-import { CacheKeys, getPersistentCache, setPersistentCache, removePersistentCache } from './offlineStorage';
+import {
+  CacheKeys,
+  getPersistentCache,
+  setPersistentCache,
+  removePersistentCache,
+  removePersistentCacheByPrefix,
+  getCacheUserScope,
+} from './offlineStorage';
 import { invalidateGroupOverview } from './groupService';
 
 export type GroupMember = {
@@ -29,6 +36,7 @@ const groupMemberRequests = new Map<string, Promise<{ data: GroupMember[] | null
 
 export function invalidateGroupMembers(groupId: string) {
   groupMemberCache.delete(groupId);
+  void removePersistentCache(CacheKeys.groupMembers(groupId));
 }
 
 export function getCachedGroupMembers(groupId: string): GroupMember[] | null {
@@ -38,6 +46,7 @@ export function getCachedGroupMembers(groupId: string): GroupMember[] | null {
 export function clearGroupMemberCache() {
   groupMemberCache.clear();
   groupMemberRequests.clear();
+  void removePersistentCacheByPrefix(`fairshare:cache:${getCacheUserScope()}:group_members:`);
 }
 
 export async function getGroupMembers(groupId: string, signal?: AbortSignal, force = false) {

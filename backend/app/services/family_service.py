@@ -112,7 +112,7 @@ def list_group_families(session: Session, group_id: UUID, user_id: UUID | None =
 
 def _default_family_name(head_display_name: str) -> str:
     base = (head_display_name or "").strip() or "Member"
-    suffix = "'s Family"
+    suffix = "'s Group"
     max_base = max(1, 80 - len(suffix))
     return f"{base[:max_base]}{suffix}"
 
@@ -130,24 +130,24 @@ def _validate_family_payload(
         if uid not in unique_ids:
             unique_ids.append(uid)
     if not unique_ids:
-        raise HTTPException(status_code=400, detail="Select at least one member for the family.")
+        raise HTTPException(status_code=400, detail="Select at least one member for the member group.")
 
     active_map = _load_active_member_map(session, group_id)
     missing = [uid for uid in unique_ids if uid not in active_map]
     if missing:
-        raise HTTPException(status_code=400, detail="All family members must be active group members.")
+        raise HTTPException(status_code=400, detail="All members in this member group must be active group members.")
 
     if head_user_id is None:
-        raise HTTPException(status_code=400, detail="Family head / default payer is required.")
+        raise HTTPException(status_code=400, detail="Group lead / default payer is required.")
     if head_user_id not in unique_ids:
-        raise HTTPException(status_code=400, detail="Family head must be a member of the family.")
+        raise HTTPException(status_code=400, detail="Group lead must be a member of the member group.")
 
     clean_name = (name or "").strip()
     if not clean_name:
         head_member, head_user = active_map[head_user_id]
         clean_name = _default_family_name(_member_display_name(head_member, head_user))
 
-    # Ensure each member belongs to at most one family in this group
+    # Ensure each member belongs to at most one member group in this shared group
     conflict_stmt = (
         select(GroupFamilyMember, GroupFamily.name)
         .join(GroupFamily, GroupFamily.id == GroupFamilyMember.family_id)
@@ -166,7 +166,7 @@ def _validate_family_payload(
         member_label = _member_display_name(pair[0], pair[1]) if pair else "Member"
         raise HTTPException(
             status_code=409,
-            detail=f"{member_label} already belongs to '{other_family_name}'. Remove them from that family first.",
+            detail=f"{member_label} already belongs to '{other_family_name}'. Remove them from that member group first.",
         )
 
     return clean_name, unique_ids, head_user_id
@@ -181,7 +181,7 @@ def create_group_family(
     head_user_id: UUID,
 ) -> dict:
     _, role = get_group_and_role(session, group_id, caller_id)
-    require_permission(role, "money", "Viewers cannot create or manage families.")
+    require_permission(role, "money", "Viewers cannot create or manage member groups.")
 
     clean_name, unique_ids, valid_head = _validate_family_payload(
         session, group_id, name, member_user_ids, head_user_id
@@ -220,13 +220,13 @@ def update_group_family(
     head_user_id: UUID,
 ) -> dict:
     _, role = get_group_and_role(session, group_id, caller_id)
-    require_permission(role, "money", "Viewers cannot edit families.")
+    require_permission(role, "money", "Viewers cannot edit member groups.")
 
     family = session.scalar(
         select(GroupFamily).where(GroupFamily.id == family_id, GroupFamily.group_id == group_id)
     )
     if family is None:
-        raise HTTPException(status_code=404, detail="Family not found.")
+        raise HTTPException(status_code=404, detail="Member group not found.")
 
     clean_name, unique_ids, valid_head = _validate_family_payload(
         session,
@@ -258,13 +258,13 @@ def update_group_family(
 
 def delete_group_family(session: Session, group_id: UUID, family_id: UUID, caller_id: UUID) -> None:
     _, role = get_group_and_role(session, group_id, caller_id)
-    require_permission(role, "money", "Viewers cannot remove families.")
+    require_permission(role, "money", "Viewers cannot remove member groups.")
 
     family = session.scalar(
         select(GroupFamily).where(GroupFamily.id == family_id, GroupFamily.group_id == group_id)
     )
     if family is None:
-        raise HTTPException(status_code=404, detail="Family not found.")
+        raise HTTPException(status_code=404, detail="Member group not found.")
 
     session.delete(family)
     session.commit()

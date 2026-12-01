@@ -7,7 +7,18 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .common import APIModel
 
 SUPPORTED_EXPENSE_CATEGORIES = {
-    "Food", "Fuel", "Stay", "Transport", "Activities", "Shopping", "Bills", "Other"
+    "Food",
+    "Fuel",
+    "Stay",
+    "Transport",
+    "Activities",
+    "Shopping",
+    "Bills",
+    "Groceries",
+    "Utilities",
+    "Supplies",
+    "Tickets",
+    "Other",
 }
 
 
@@ -24,7 +35,8 @@ class ExpenseCreate(BaseModel):
     category: str = "Other"
     splits: list[SplitEntry] = Field(min_length=1)
 
-    # Optional location.
+    # Optional location and notes.
+    notes: str | None = Field(default=None, max_length=500)
     location_name: str | None = Field(default=None, max_length=200)
     journey_stop_id: UUID | None = None
     latitude: float | None = Field(default=None, ge=-90, le=90)
@@ -62,9 +74,9 @@ class ExpenseCreate(BaseModel):
             raise ValueError("Unsupported expense category.")
         return normalized
 
-    @field_validator("location_name")
+    @field_validator("location_name", "notes")
     @classmethod
-    def clean_location_name(cls, value: str | None) -> str | None:
+    def clean_optional_text(cls, value: str | None) -> str | None:
         value = value.strip() if value else None
         return value or None
 
@@ -84,6 +96,7 @@ class ExpenseSummary(APIModel):
     split_type: str
     category: str
     paid_by: UUID
+    notes: str | None = None
     location_name: str | None = None
     journey_stop_id: UUID | None = None
     latitude: float | None = None

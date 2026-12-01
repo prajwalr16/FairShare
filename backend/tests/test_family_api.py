@@ -295,23 +295,23 @@ def test_family_conflicts_permissions_placeholder_claim_and_cleanup(client, seed
     )
     assert missing_head.status_code == 422
 
-    # Optional family name omitted -> auto-named using Head ("Dad's Family")
+    # Optional member group name omitted -> auto-named using Lead ("Dad's Group")
     auto_named_res = client.post(
         f"/api/v1/groups/{gid}/families",
         json={"member_user_ids": [str(uid_dad), str(uid_kid)], "head_user_id": str(uid_dad)},
     )
     assert auto_named_res.status_code == 201, auto_named_res.text
     auto_fam = auto_named_res.json()
-    assert auto_fam["name"] == "Dad's Family"
+    assert auto_fam["name"] == "Dad's Group"
     assert UUID(auto_fam["head_user_id"]) == uid_dad
 
-    # Updating name to blank re-derives using new Head ("Kid's Family"), then rename to "Verma Family"
+    # Updating name to blank re-derives using new Lead ("Kid's Group"), then rename to "Verma Group"
     rename_blank = client.put(
         f"/api/v1/groups/{gid}/families/{auto_fam['id']}",
         json={"name": "   ", "member_user_ids": [str(uid_dad), str(uid_kid)], "head_user_id": str(uid_kid)},
     )
     assert rename_blank.status_code == 200, rename_blank.text
-    assert rename_blank.json()["name"] == "Kid's Family"
+    assert rename_blank.json()["name"] == "Kid's Group"
 
     f1 = client.put(
         f"/api/v1/groups/{gid}/families/{auto_fam['id']}",

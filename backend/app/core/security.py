@@ -8,7 +8,8 @@ import jwt
 from fastapi import Header, HTTPException, status
 from jwt import PyJWKClient
 from jwt.exceptions import PyJWKClientError, PyJWTError
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..models import User
@@ -156,6 +157,19 @@ def get_current_user(authorization: str | None = Header(default=None)) -> Curren
     return CurrentUser(id=user_id, email=normalized_email, full_name=full_name)
 
 
+def extract_verified_sub(authorization: str | None) -> str | None:
+    """Return verified JWT subject UUID string if valid, else None."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    try:
+        current = get_current_user(authorization)
+        return str(current.id)
+    except HTTPException:
+        return None
+    except Exception:
+        return None
+
+
 def ensure_user(session: Session, current_user: CurrentUser) -> User:
     user = session.get(User, current_user.id)
     normalized_email = (current_user.email or "").strip().lower() or None
@@ -167,9 +181,25 @@ def ensure_user(session: Session, current_user: CurrentUser) -> User:
             full_name=current_user.full_name,
         )
         session.add(user)
-        session.commit()
-        session.refresh(user)
-        return user
+        try:
+            session.commit()
+            session.refresh(user)
+            return user
+        except IntegrityError as exc:
+            session.rollback()
+            existing = session.get(User, current_user.id)
+            if existing is not None:
+                return existing
+            if normalized_email:
+                email_owner = session.scalar(
+                    select(User).where(User.email == normalized_email)
+                )
+                if email_owner is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="This email is already linked to another FairShare account.",
+                    ) from exc
+            raise
 
     changed = False
     if normalized_email and user.email != normalized_email:
@@ -180,8 +210,15 @@ def ensure_user(session: Session, current_user: CurrentUser) -> User:
         changed = True
 
     if changed:
-        session.commit()
-        session.refresh(user)
+        try:
+            session.commit()
+            session.refresh(user)
+        except IntegrityError as exc:
+            session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This email is already linked to another FairShare account.",
+            ) from exc
 
     return user
 

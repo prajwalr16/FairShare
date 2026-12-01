@@ -1,3 +1,7 @@
+import { getCurrencyLocale } from './currencyLocale.js';
+
+export { getCurrencyLocale };
+
 export const CURRENCY_SYMBOLS: Record<string, string> = {
   INR: '₹',
   USD: '$',
@@ -23,7 +27,7 @@ export function formatCurrency(
   const symbol = getCurrencySymbol(currency);
   if (!Number.isFinite(amount)) return `${symbol}0.00`;
   try {
-    const formatted = Math.abs(amount).toLocaleString('en-IN', {
+    const formatted = Math.abs(amount).toLocaleString(getCurrencyLocale(currency), {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });

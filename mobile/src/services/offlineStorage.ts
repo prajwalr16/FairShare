@@ -7,6 +7,23 @@ type CacheEnvelope<T> = {
 
 // In-memory hot cache for instant synchronous access
 const memoryCache = new Map<string, CacheEnvelope<any>>();
+let activeUserScope = 'anon';
+
+/**
+ * Scope hot and persistent cache keys by the signed-in user ID so shared
+ * devices or browser sessions never hydrate another account's cached data.
+ */
+export function setCacheUserScope(userId?: string | null): void {
+  const nextScope = (userId || '').trim() || 'anon';
+  if (nextScope !== activeUserScope) {
+    activeUserScope = nextScope;
+    memoryCache.clear();
+  }
+}
+
+export function getCacheUserScope(): string {
+  return activeUserScope;
+}
 
 /**
  * Get item synchronously from in-memory cache if available.
@@ -91,18 +108,54 @@ export async function removePersistentCache(key: string): Promise<void> {
   }
 }
 
+export async function removePersistentCacheByPrefix(prefix: string): Promise<void> {
+  for (const key of Array.from(memoryCache.keys())) {
+    if (key.startsWith(prefix)) {
+      memoryCache.delete(key);
+    }
+  }
+  try {
+    const keys = await AsyncStorage.getAllKeys();
+    const matched = keys.filter((k) => k.startsWith(prefix));
+    if (matched.length > 0) {
+      await AsyncStorage.multiRemove(matched);
+    }
+  } catch {
+    // Ignore error
+  }
+}
+
+export async function clearAllCachedData(): Promise<void> {
+  memoryCache.clear();
+  try {
+    const keys = await AsyncStorage.getAllKeys();
+    const toRemove = keys.filter(
+      (k) =>
+        k.startsWith('fairshare:cache:') ||
+        k.startsWith('fairshare:groups:') ||
+        k.startsWith('fairshare:offline_outbox'),
+    );
+    if (toRemove.length > 0) {
+      await AsyncStorage.multiRemove(toRemove);
+    }
+  } catch {
+    // Ignore error
+  }
+}
+
 /**
  * Standard Cache Key Builders
  */
 export const CacheKeys = {
-  groupOverview: (groupId: string) => `fairshare:cache:group_overview:${groupId}`,
-  groupExpenses: (groupId: string) => `fairshare:cache:group_expenses:${groupId}`,
-  groupHistory: (groupId: string) => `fairshare:cache:group_history:${groupId}`,
-  groupMembers: (groupId: string) => `fairshare:cache:group_members:${groupId}`,
-  groupFinancial: (groupId: string) => `fairshare:cache:group_financial:${groupId}`,
+  groupOverview: (groupId: string) => `fairshare:cache:${activeUserScope}:group_overview:${groupId}`,
+  groupExpenses: (groupId: string) => `fairshare:cache:${activeUserScope}:group_expenses:${groupId}`,
+  groupHistory: (groupId: string) => `fairshare:cache:${activeUserScope}:group_history:${groupId}`,
+  groupMembers: (groupId: string) => `fairshare:cache:${activeUserScope}:group_members:${groupId}`,
+  groupFinancial: (groupId: string) => `fairshare:cache:${activeUserScope}:group_financial:${groupId}`,
   userGroups: (userId: string) => `fairshare:groups:v2:${userId}`,
-  trip: (groupId: string) => `fairshare:cache:trip:${groupId}`,
+  trip: (groupId: string) => `fairshare:cache:${activeUserScope}:trip:${groupId}`,
+  tripRoutePrefix: (groupId: string) => `fairshare:cache:${activeUserScope}:trip_route:${groupId}:`,
   tripRoute: (groupId: string, dayNumber?: number | null) =>
-    `fairshare:cache:trip_route:${groupId}:${dayNumber ?? 'all'}`,
+    `fairshare:cache:${activeUserScope}:trip_route:${groupId}:${dayNumber ?? 'all'}`,
 };
 

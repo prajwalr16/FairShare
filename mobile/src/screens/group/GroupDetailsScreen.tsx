@@ -29,6 +29,7 @@ import { initOfflineQueue } from '../../services/offlineQueue';
 import { supabase } from '../../config/supabase';
 import UniversalScrollView from '../../components/UniversalScrollView';
 import { shareGroupInvite } from '../../utils/shareInvite';
+import { showAlert, showConfirm } from '../../utils/dialogs';
 import { addGroupMember, batchAddMembers, getCachedGroupMembers, getGroupMembers, GroupMember, removeGroupMemberFromGroup } from '../../services/memberService';
 import {
   getCachedGroupOverview,
@@ -38,6 +39,7 @@ import {
   GroupOverview,
   GroupRole,
   invalidateGroupOverview,
+  updateGroupBudget,
 } from '../../services/groupService';
 import { getGroupExpenses } from '../../services/expenseService';
 import { getGroupFinancialSummary } from '../../services/financialService';
@@ -61,11 +63,12 @@ import {
   groupActivitySettlements,
   GroupedSettlementCard,
 } from '../../utils/familyBalances';
-import { formatCurrency } from '../../utils/currency';
+import { formatCurrency, getCurrencySymbol } from '../../utils/currency';
 import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_ICONS, ExpenseCategory } from '../../constants/expenseCategories';
 import { getCachedTrip, getTrip, Trip } from '../../services/tripService';
 import { SettleUpModal } from '../../components/SettleUpModal';
 import { ExportStatementModal } from '../../components/ExportStatementModal';
+import { BudgetMeterCard } from '../../components/BudgetMeterCard';
 import ChecklistView from '../../components/ChecklistView';
 import { hapticSelection, hapticSuccess, hapticMedium, hapticWarning } from '../../utils/haptics';
 
@@ -142,6 +145,10 @@ const CATEGORY_COLORS: Record<string, string> = {
   Activities: '#10B981',
   Shopping: '#EC4899',
   Bills: '#FACC15',
+  Groceries: '#84CC16',
+  Utilities: '#06B6D4',
+  Supplies: '#F43F5E',
+  Tickets: '#8B5CF6',
   Other: '#94A3B8',
 };
 
@@ -198,6 +205,10 @@ export default function GroupDetailsScreen() {
   const [showAddMember, setShowAddMember] = useState(false);
   const [showSettle, setShowSettle] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
+  const [showBudgetModal, setShowBudgetModal] = useState(false);
+  const [budgetInput, setBudgetInput] = useState('');
+  const [savingBudget, setSavingBudget] = useState(false);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
   const [selectedDebt, setSelectedDebt] = useState<Debt | null>(null);
   const [settleAmount, setSettleAmount] = useState('');
   const [settleNote, setSettleNote] = useState('');
@@ -455,6 +466,13 @@ export default function GroupDetailsScreen() {
     return { total: totalGroupSpend, items };
   }, [expenses]);
 
+  const effectiveBudget = overview?.budget ?? trip?.budget ?? null;
+  const totalGroupSpend = useMemo(() => {
+    if (expenses.length > 0) return categoryAnalytics.total;
+    return balances.reduce((sum, b) => sum + (Number(b.total_paid) || 0), 0);
+  }, [expenses.length, categoryAnalytics.total, balances]);
+  const canEditBudget = overview?.role === 'owner' || overview?.role === 'admin' || overview?.is_owner === true;
+
   const memberMap = useMemo(() => {
     const map = new Map<string, string>();
     members.forEach((m) => {
@@ -645,7 +663,7 @@ export default function GroupDetailsScreen() {
 
     if (result.error) {
       await hapticWarning();
-      throw new Error(result.error.message || 'Unable to record family payment.');
+      throw new Error(result.error.message || 'Unable to record group settlement.');
     }
 
     await hapticSuccess();
@@ -710,6 +728,46 @@ export default function GroupDetailsScreen() {
     await Promise.all([loadOverview(true), loadFinancial(true), loadActivity(true)]);
   };
 
+  const openBudgetModal = () => {
+    void hapticSelection();
+    setBudgetError(null);
+    setBudgetInput(effectiveBudget != null && Number(effectiveBudget) > 0 ? String(Number(effectiveBudget)) : '');
+    setShowBudgetModal(true);
+  };
+
+  const handleSaveBudget = async (clearTarget = false) => {
+    if (!groupId) return;
+    setBudgetError(null);
+    let nextBudget: number | null = null;
+    if (!clearTarget) {
+      const clean = budgetInput.trim();
+      if (clean) {
+        const parsed = Number(clean);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          setBudgetError('Enter a valid positive budget limit or leave it blank.');
+          return;
+        }
+        nextBudget = parsed > 0 ? Math.round(parsed * 100) / 100 : null;
+      }
+    }
+
+    setSavingBudget(true);
+    const res = await updateGroupBudget(groupId, nextBudget);
+    setSavingBudget(false);
+    if (res.error) {
+      await hapticWarning();
+      setBudgetError(res.error.message || 'Could not update budget limit.');
+      return;
+    }
+
+    await hapticSuccess();
+    setOverview((prev) => (prev ? { ...prev, budget: nextBudget } : prev));
+    setTrip((prev) => (prev ? { ...prev, budget: nextBudget } : prev));
+    setShowBudgetModal(false);
+    void loadOverview(true);
+    void loadTrip(true);
+  };
+
   const handleAddMember = async (email: string) => {
     if (!groupId) return;
     const result = await addGroupMember(groupId, email);
@@ -732,28 +790,23 @@ export default function GroupDetailsScreen() {
 
   const handleRemoveMember = (member: GroupMember) => {
     if (!groupId || !member.user_id) return;
-    Alert.alert(
-      'Remove member?',
-      `Remove ${displayMember(member)} from ${groupName}? Existing expenses remain intact.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            const result = await removeGroupMemberFromGroup(groupId, member.id);
-            if (result.error) {
-              Alert.alert(
-                'Unable to remove member',
-                result.error.message || 'Could not remove member. Ensure their outstanding balance is completely settled first.'
-              );
-              return;
-            }
-            await refreshActiveData();
-          },
-        },
-      ],
-    );
+    showConfirm({
+      title: 'Remove member?',
+      message: `Remove ${displayMember(member)} from ${groupName}? Existing expenses remain intact.`,
+      confirmText: 'Remove',
+      destructive: true,
+      onConfirm: async () => {
+        const result = await removeGroupMemberFromGroup(groupId, member.id);
+        if (result.error) {
+          showAlert(
+            'Unable to remove member',
+            result.error.message || 'Could not remove member. Ensure their outstanding balance is completely settled first.',
+          );
+          return;
+        }
+        await refreshActiveData();
+      },
+    });
   };
 
   const settlementName = useMemo(
@@ -882,7 +935,7 @@ export default function GroupDetailsScreen() {
         }}
       >
         <View style={[styles.settlementIconBox, card.isBatch && styles.batchSettlementIconBox]}>
-          <Ionicons name={card.isBatch ? 'home' : 'swap-horizontal'} size={20} color="#10B981" />
+          <Ionicons name={card.isBatch ? 'people' : 'swap-horizontal'} size={20} color="#10B981" />
         </View>
         <View style={styles.flexOne}>
           <View style={styles.settlementHeaderRow}>
@@ -891,7 +944,7 @@ export default function GroupDetailsScreen() {
             </Text>
             <View style={styles.settlementBadge}>
               <Text style={styles.settlementBadgeText}>
-                {card.isBatch ? 'FAMILY SETTLED' : 'SETTLED'}
+                {card.isBatch ? 'GROUP SETTLED' : 'SETTLED'}
               </Text>
             </View>
           </View>
@@ -951,7 +1004,7 @@ export default function GroupDetailsScreen() {
             <View style={styles.debtInfo}>
               <View style={styles.familyDebtTitleRow}>
                 {fd.from_is_family && (
-                  <Ionicons name="home" size={13} color={fromFamColor?.accent || '#C084FC'} />
+                  <Ionicons name="people" size={13} color={fromFamColor?.accent || '#C084FC'} />
                 )}
                 <Text style={styles.debtNames} numberOfLines={1}>
                   {fd.from_name} → {fd.to_name}
@@ -1169,40 +1222,16 @@ export default function GroupDetailsScreen() {
                         </View>
                       )}
 
-                      {trip.budget && Number(trip.budget) > 0 ? (
-                        <View style={styles.budgetGaugeWrap}>
-                          <View style={styles.budgetGaugeHeader}>
-                            <View style={styles.budgetGaugeTitleRow}>
-                              <Ionicons name="pie-chart-outline" size={13} color="#00E5FF" />
-                              <Text style={styles.budgetGaugeTitle}>Trip Budget</Text>
-                            </View>
-                            <Text style={styles.budgetGaugeAmount}>
-                              {money(categoryAnalytics.total, currency)} / {money(trip.budget, currency)}
-                            </Text>
-                          </View>
-                          <View style={styles.budgetGaugeTrack}>
-                            <View
-                              style={[
-                                styles.budgetGaugeFill,
-                                {
-                                  width: `${Math.min(100, Math.round((categoryAnalytics.total / Number(trip.budget)) * 100))}%`,
-                                  backgroundColor:
-                                    categoryAnalytics.total > Number(trip.budget)
-                                      ? '#EF4444'
-                                      : categoryAnalytics.total / Number(trip.budget) > 0.8
-                                      ? '#F59E0B'
-                                      : '#00E5FF',
-                                },
-                              ]}
-                            />
-                          </View>
-                          <Text style={styles.budgetGaugeRemaining}>
-                            {categoryAnalytics.total > Number(trip.budget)
-                              ? `⚠️ Over budget by ${money(categoryAnalytics.total - Number(trip.budget), currency)}`
-                              : `${Math.round((categoryAnalytics.total / Number(trip.budget)) * 100)}% spent • ${money(Number(trip.budget) - categoryAnalytics.total, currency)} remaining`}
-                          </Text>
-                        </View>
-                      ) : null}
+                      <View style={{ marginTop: 12 }}>
+                        <BudgetMeterCard
+                          budget={effectiveBudget}
+                          spent={totalGroupSpend}
+                          currency={currency}
+                          label="Trip Budget Plan"
+                          canEdit={canEditBudget}
+                          onPressEdit={openBudgetModal}
+                        />
+                      </View>
                     </View>
 
                     <View style={styles.journeyActionsRow}>
@@ -1373,14 +1402,23 @@ export default function GroupDetailsScreen() {
                   </View>
                 </View>
 
+                <BudgetMeterCard
+                  budget={effectiveBudget}
+                  spent={totalGroupSpend}
+                  currency={currency}
+                  label="Group Budget Plan"
+                  canEdit={canEditBudget}
+                  onPressEdit={openBudgetModal}
+                />
+
                 <View style={styles.sectionHeader}>
                   <View>
                     <View style={styles.sectionTitleWithTag}>
                       <Text style={styles.sectionTitle}>You need to settle</Text>
                       {useFamilyView && (
                         <View style={styles.familyModeTag}>
-                          <Ionicons name="home" size={10} color="#C084FC" />
-                          <Text style={styles.familyModeTagText}>By Family</Text>
+                          <Ionicons name="people" size={10} color="#C084FC" />
+                          <Text style={styles.familyModeTagText}>By Group</Text>
                         </View>
                       )}
                     </View>
@@ -1441,6 +1479,7 @@ export default function GroupDetailsScreen() {
                 groupId={groupId}
                 members={members}
                 currentUserId={currentUserId}
+                groupType={overview?.type}
               />
             )}
 
@@ -1689,14 +1728,14 @@ export default function GroupDetailsScreen() {
                   <View style={styles.balanceModeCard}>
                     <View style={styles.balanceModeText}>
                       <View style={styles.sectionTitleWithTag}>
-                        <Text style={styles.sectionTitle}>Group by Family</Text>
+                        <Text style={styles.sectionTitle}>Group by Member Group</Text>
                         <View style={styles.familyModeTag}>
-                          <Text style={styles.familyModeTagText}>{families.length} {families.length === 1 ? 'family' : 'families'}</Text>
+                          <Text style={styles.familyModeTagText}>{families.length} {families.length === 1 ? 'group' : 'groups'}</Text>
                         </View>
                       </View>
                       <Text style={styles.sectionSubtitle}>
                         {groupByFamily
-                          ? 'Combine household totals so 1 person settles for the family'
+                          ? 'Combine member group totals so 1 person settles for everyone in that group'
                           : 'Viewing individual member balances'}
                       </Text>
                     </View>
@@ -1719,12 +1758,12 @@ export default function GroupDetailsScreen() {
                     }}
                   >
                     <View style={styles.optionalFamilyIcon}>
-                      <Ionicons name="home-outline" size={16} color="#C084FC" />
+                      <Ionicons name="people-outline" size={16} color="#C084FC" />
                     </View>
                     <View style={styles.flexOne}>
-                      <Text style={styles.optionalFamilyTitle}>Family trip? Group members optionally</Text>
+                      <Text style={styles.optionalFamilyTitle}>Want combined settlements? Group members</Text>
                       <Text style={styles.optionalFamilySubtitle}>
-                        Keep splitting per person, then combine balances per family to pay in 1 transfer.
+                        Keep splitting per person, then optionally combine balances into groups to pay in 1 transfer.
                       </Text>
                     </View>
                     <Text style={styles.optionalFamilyCta}>Setup</Text>
@@ -1733,7 +1772,7 @@ export default function GroupDetailsScreen() {
 
                 <View style={styles.sectionHeader}>
                   <Text style={styles.sectionTitle}>
-                    {useFamilyView ? 'Family & member balances' : 'Member balances'}
+                    {useFamilyView ? 'Group & member balances' : 'Member balances'}
                   </Text>
                   {families.length > 0 && (
                     <Pressable
@@ -1742,7 +1781,7 @@ export default function GroupDetailsScreen() {
                         setShowManageFamily(true);
                       }}
                     >
-                      <Text style={styles.linkText}>Manage families</Text>
+                      <Text style={styles.linkText}>Manage groups</Text>
                     </Pressable>
                   )}
                 </View>
@@ -1777,7 +1816,7 @@ export default function GroupDetailsScreen() {
                                 ]}
                               >
                                 {fb.is_family ? (
-                                  <Ionicons name="home" size={16} color={famColor?.accent || '#C084FC'} />
+                                  <Ionicons name="people" size={16} color={famColor?.accent || '#C084FC'} />
                                 ) : (
                                   <Text style={styles.avatarText}>{(fb.name || 'M').charAt(0).toUpperCase()}</Text>
                                 )}
@@ -1816,7 +1855,7 @@ export default function GroupDetailsScreen() {
                                   <View key={m.user_id} style={styles.familyNestedRow}>
                                     <View style={styles.flexOne}>
                                       <Text style={styles.familyNestedName}>
-                                        {m.name}{m.user_id === fb.head_user_id ? ' (Head)' : ''}
+                                        {m.name}{m.user_id === fb.head_user_id ? ' (Lead)' : ''}
                                       </Text>
                                       <Text style={styles.familyNestedMeta}>
                                         Paid {money(m.total_paid, currency)} • Share {money(m.total_owed, currency)}
@@ -1881,9 +1920,9 @@ export default function GroupDetailsScreen() {
                         setShowManageFamily(true);
                       }}
                     >
-                      <Ionicons name="home-outline" size={15} color="#C084FC" />
+                      <Ionicons name="people-outline" size={15} color="#C084FC" />
                       <Text style={styles.familyManageBtnText}>
-                        {families.length > 0 ? `Families (${families.length})` : 'Families'}
+                        {families.length > 0 ? `Groups (${families.length})` : 'Groups'}
                       </Text>
                     </Pressable>
                     <Pressable
@@ -2083,7 +2122,7 @@ export default function GroupDetailsScreen() {
             <View style={styles.batchModalCard}>
               <View style={styles.batchModalHeader}>
                 <View style={styles.flexOne}>
-                  <Text style={styles.batchModalEyebrow}>FAMILY SETTLEMENT RECORD</Text>
+                  <Text style={styles.batchModalEyebrow}>GROUP SETTLEMENT RECORD</Text>
                   <Text style={styles.batchModalTitle}>
                     {selectedBatchCard.fromLabel} → {selectedBatchCard.toLabel}
                   </Text>
@@ -2127,13 +2166,112 @@ export default function GroupDetailsScreen() {
                   ) : (
                     <>
                       <Ionicons name="trash-outline" size={16} color="#FFFFFF" />
-                      <Text style={styles.batchDeleteBtnText}>Delete Entire Family Settlement</Text>
+                      <Text style={styles.batchDeleteBtnText}>Delete Entire Group Settlement</Text>
                     </>
                   )}
                 </Pressable>
               )}
             </View>
           )}
+        </View>
+      </Modal>
+
+      <Modal
+        visible={showBudgetModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !savingBudget && setShowBudgetModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => !savingBudget && setShowBudgetModal(false)}
+          />
+          <View style={[styles.batchModalCard, { borderColor: 'rgba(0, 229, 255, 0.35)' }]}>
+            <View style={styles.batchModalHeader}>
+              <View style={styles.flexOne}>
+                <Text style={[styles.batchModalEyebrow, { color: '#00E5FF' }]}>GROUP BUDGET PLAN</Text>
+                <Text style={styles.batchModalTitle}>Set Spending Limit ({currency})</Text>
+                <Text style={styles.batchModalMeta}>
+                  Track progress as expenses are added. Current spent: {money(totalGroupSpend, currency)}.
+                </Text>
+              </View>
+              <Pressable onPress={() => !savingBudget && setShowBudgetModal(false)} hitSlop={10}>
+                <Ionicons name="close" size={22} color="#FFFFFF" />
+              </Pressable>
+            </View>
+
+            {budgetError ? (
+              <Text style={{ color: '#FCA5A5', fontSize: 12, fontWeight: '600', marginBottom: 8 }}>
+                {budgetError}
+              </Text>
+            ) : null}
+
+            <TextInput
+              value={budgetInput}
+              onChangeText={(txt) => {
+                setBudgetError(null);
+                setBudgetInput(txt.replace(/[^0-9.]/g, ''));
+              }}
+              placeholder={`e.g. ${getCurrencySymbol(currency)}25000`}
+              placeholderTextColor="#64748B"
+              keyboardType="decimal-pad"
+              editable={!savingBudget}
+              style={{
+                backgroundColor: '#06090F',
+                color: '#FFFFFF',
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: 'rgba(0, 229, 255, 0.3)',
+                paddingHorizontal: 14,
+                paddingVertical: 12,
+                fontSize: 18,
+                fontWeight: '800',
+                marginTop: 4,
+                marginBottom: 14,
+              }}
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              {effectiveBudget != null && Number(effectiveBudget) > 0 && (
+                <Pressable
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 13,
+                    borderRadius: 13,
+                    borderWidth: 1,
+                    borderColor: 'rgba(239, 68, 68, 0.4)',
+                    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                    justifyContent: 'center',
+                  }}
+                  onPress={() => void handleSaveBudget(true)}
+                  disabled={savingBudget}
+                >
+                  <Text style={{ color: '#FCA5A5', fontSize: 13, fontWeight: '800' }}>Remove</Text>
+                </Pressable>
+              )}
+              <Pressable
+                style={{
+                  flex: 1,
+                  backgroundColor: '#00E5FF',
+                  borderRadius: 13,
+                  paddingVertical: 13,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                onPress={() => void handleSaveBudget(false)}
+                disabled={savingBudget}
+              >
+                {savingBudget ? (
+                  <ActivityIndicator size="small" color="#06090F" />
+                ) : (
+                  <Text style={{ color: '#06090F', fontSize: 13.5, fontWeight: '900' }}>
+                    Save Budget Plan
+                  </Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
         </View>
       </Modal>
 

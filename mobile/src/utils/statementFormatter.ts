@@ -1,3 +1,5 @@
+import { getCurrencyLocale } from './currencyLocale.js';
+
 export interface ExportExpenseItem {
   id?: string;
   title: string;
@@ -89,6 +91,8 @@ export interface ExportSettlementItem {
 export interface StatementOptions {
   groupByFamily?: boolean;
   simplifyDebts?: boolean;
+  fromDate?: string | null;
+  toDate?: string | null;
 }
 
 export interface StatementData {
@@ -128,7 +132,7 @@ export function formatStatementMoney(
   if (!Number.isFinite(amount)) return `${symbol}0.00`;
   const prefix = amount < 0 ? '-' : '';
   try {
-    const formatted = Math.abs(amount).toLocaleString('en-IN', {
+    const formatted = Math.abs(amount).toLocaleString(getCurrencyLocale(code), {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
@@ -314,15 +318,38 @@ export function buildNormalizedStatement(data: StatementData): NormalizedStateme
     }
   }
 
+  // Optional date range filtering for expenses & settlements
+  const fromTs = data.options?.fromDate
+    ? new Date(`${data.options.fromDate}T00:00:00Z`).getTime()
+    : null;
+  const toTs = data.options?.toDate
+    ? new Date(`${data.options.toDate}T23:59:59.999Z`).getTime()
+    : null;
+  const inDateRange = (dateStr?: string | null): boolean => {
+    if (!fromTs && !toTs) return true;
+    if (!dateStr) return false;
+    const ts = new Date(dateStr).getTime();
+    if (Number.isNaN(ts)) return false;
+    if (fromTs !== null && ts < fromTs) return false;
+    if (toTs !== null && ts > toTs) return false;
+    return true;
+  };
+  const filteredExpenses = (data.expenses || []).filter((e) =>
+    inDateRange(e.expense_date || e.created_at),
+  );
+  const filteredSettlements = (data.settlements || []).filter((s) =>
+    inDateRange(s.created_at),
+  );
+
   // Expenses & Category/Location summaries
-  const totalExpense = (data.expenses || []).reduce(
+  const totalExpense = filteredExpenses.reduce(
     (sum, e) => sum + (Number(e.amount) || 0),
     0,
   );
   const categoryMap = new Map<string, { count: number; total: number }>();
   const locationMap = new Map<string, { label: string; count: number; total: number }>();
 
-  const expenseRows: NormalizedExpenseRow[] = [...(data.expenses || [])]
+  const expenseRows: NormalizedExpenseRow[] = [...filteredExpenses]
     .sort(
       (a, b) =>
         toTimestamp(b.expense_date || b.created_at) -
@@ -398,7 +425,7 @@ export function buildNormalizedStatement(data: StatementData): NormalizedStateme
         const breakdownText = fb.is_family
           ? members
               .map((m) => {
-                const tag = m.isHead ? ' (Head)' : '';
+                const tag = m.isHead ? ' (Lead)' : '';
                 const netPrefix = m.netBalance > 0.005 ? '+' : '';
                 return `${m.name}${tag} ${netPrefix}${formatStatementMoney(m.netBalance, currency)}`;
               })
@@ -457,7 +484,7 @@ export function buildNormalizedStatement(data: StatementData): NormalizedStateme
   const batchBuckets = new Map<string, ExportSettlementItem[]>();
   const orderedSettlementCards: Array<{ key: string; rows: ExportSettlementItem[] }> = [];
 
-  for (const st of data.settlements || []) {
+  for (const st of filteredSettlements) {
     if (st.settlement_batch_id) {
       const existing = batchBuckets.get(st.settlement_batch_id);
       if (existing) {
@@ -480,7 +507,7 @@ export function buildNormalizedStatement(data: StatementData): NormalizedStateme
         ? primary.family_from_name ||
           (primary.from_user_id ? memberNameMap.get(primary.from_user_id) : '') ||
           primary.from_name ||
-          'Family'
+          'Group'
         : primary.from_name ||
           (primary.from_user_id ? memberNameMap.get(primary.from_user_id) : '') ||
           'Sender';
@@ -524,7 +551,7 @@ export function buildNormalizedStatement(data: StatementData): NormalizedStateme
     })
     .sort((a, b) => toTimestamp(b.rawDate) - toTimestamp(a.rawDate));
 
-  const totalSettled = (data.settlements || []).reduce(
+  const totalSettled = filteredSettlements.reduce(
     (sum, s) => sum + (Number(s.amount) || 0),
     0,
   );
@@ -537,7 +564,7 @@ export function buildNormalizedStatement(data: StatementData): NormalizedStateme
     hasFamilies,
     useFamilyView,
     simplifyDebts,
-    groupingLabel: useFamilyView ? 'Grouped by Family' : 'Individual Members',
+    groupingLabel: useFamilyView ? 'Grouped by Group' : 'Individual Members',
     debtModeLabel: simplifyDebts
       ? 'Simplified Debts (Minimum Transfers)'
       : 'Direct Relationships',
@@ -602,12 +629,12 @@ export function generateGroupCsv(data: StatementData): string {
   }
 
   if (s.balanceRows.length > 0) {
-    rows.push([s.useFamilyView ? 'FAMILY & MEMBER BALANCES' : 'MEMBER BALANCES']);
+    rows.push([s.useFamilyView ? 'GROUP & MEMBER BALANCES' : 'MEMBER BALANCES']);
     rows.push(['Name', 'Type', 'Member Breakdown', 'Total Paid', 'Fair Share', 'Net Balance', 'Status', 'Currency']);
     for (const b of s.balanceRows) {
       rows.push([
         csvCell(b.name),
-        csvCell(b.isFamily ? `Family (${b.memberCount})` : 'Individual'),
+        csvCell(b.isFamily ? `Group (${b.memberCount})` : 'Individual'),
         csvCell(b.breakdownText || '—'),
         b.totalPaid.toFixed(2),
         b.totalOwed.toFixed(2),
@@ -686,7 +713,7 @@ export function generateGroupCsv(data: StatementData): string {
       date: st.date,
       type: 'Settlement',
       title: st.note,
-      category: st.isBatch ? 'Family Settlement' : 'Settlement',
+      category: st.isBatch ? 'Group Settlement' : 'Settlement',
       location: '—',
       from: st.paidByLabel ? `${st.fromLabel} (Paid by ${st.paidByLabel})` : st.fromLabel,
       to: st.toLabel,
@@ -749,7 +776,7 @@ export function generateGroupExcelHtml(data: StatementData): string {
       const prefix = b.netBalance > 0.005 ? '+' : '';
       return `<tr>
         <td><strong>${escapeHtml(b.name)}</strong></td>
-        <td>${escapeHtml(b.isFamily ? `Family (${b.memberCount})` : 'Individual')}</td>
+        <td>${escapeHtml(b.isFamily ? `Group (${b.memberCount})` : 'Individual')}</td>
         <td>${escapeHtml(b.breakdownText || '—')}</td>
         <td style="text-align:right;">${escapeHtml(formatStatementMoney(b.totalPaid, s.currency))}</td>
         <td style="text-align:right;">${escapeHtml(formatStatementMoney(b.totalOwed, s.currency))}</td>
@@ -850,7 +877,7 @@ export function generateGroupExcelHtml(data: StatementData): string {
   ${
     s.balanceRows.length > 0
       ? `<table>
-          <tr><td colspan="7" class="sec-title">${escapeHtml(s.useFamilyView ? 'Family & Member Balances' : 'Member Balances')}</td></tr>
+          <tr><td colspan="7" class="sec-title">${escapeHtml(s.useFamilyView ? 'Group & Member Balances' : 'Member Balances')}</td></tr>
           <tr><th>Name</th><th>Type</th><th>Member Breakdown</th><th>Total Paid</th><th>Fair Share</th><th>Net Balance</th><th>Status</th></tr>
           ${balanceRowsHtml}
         </table>`
@@ -871,7 +898,7 @@ export function generateGroupExcelHtml(data: StatementData): string {
 
   <table>
     <tr><td colspan="6" class="sec-title">Recorded Settlements (${s.settlementRows.length})</td></tr>
-    <tr><th>Date</th><th>Note</th><th>From / Settled By</th><th>To</th><th>Family / Leg Breakdown</th><th>Amount</th></tr>
+    <tr><th>Date</th><th>Note</th><th>From / Settled By</th><th>To</th><th>Group / Leg Breakdown</th><th>Amount</th></tr>
     ${settlementRowsHtml}
   </table>
 </body>
@@ -922,11 +949,11 @@ export function generateGroupPrintableHtml(data: StatementData): string {
   const balancesHtml =
     s.balanceRows.length === 0
       ? ''
-      : `<h2>${escapeHtml(s.useFamilyView ? 'Family & Member Balances' : 'Member Balances')}</h2>
+      : `<h2>${escapeHtml(s.useFamilyView ? 'Group & Member Balances' : 'Member Balances')}</h2>
          <table>
            <thead>
              <tr>
-               <th>${escapeHtml(s.useFamilyView ? 'Family / Member' : 'Member')}</th>
+               <th>${escapeHtml(s.useFamilyView ? 'Group / Member' : 'Member')}</th>
                <th>Paid</th>
                <th>Fair Share</th>
                <th class="text-right">Net Balance</th>
@@ -944,7 +971,7 @@ export function generateGroupPrintableHtml(data: StatementData): string {
                  return `<tr>
                    <td>
                      <strong>${escapeHtml(b.name)}</strong>
-                     ${b.isFamily ? `<span class="tag-fam">Family (${b.memberCount})</span>` : ''}
+                     ${b.isFamily ? `<span class="tag-fam">Group (${b.memberCount})</span>` : ''}
                      ${nested}
                    </td>
                    <td>${escapeHtml(formatStatementMoney(b.totalPaid, s.currency))}</td>
@@ -1198,7 +1225,7 @@ export function generateGroupTextReport(data: StatementData): string {
   lines.push('');
 
   if (s.balanceRows.length > 0) {
-    lines.push(s.useFamilyView ? 'FAMILY & MEMBER BALANCES:' : 'MEMBER BALANCES:');
+    lines.push(s.useFamilyView ? 'GROUP & MEMBER BALANCES:' : 'MEMBER BALANCES:');
     for (const b of s.balanceRows) {
       const prefix = b.netBalance > 0.005 ? '+' : '';
       lines.push(
@@ -1334,7 +1361,7 @@ export function buildStatementXlsxSheets(data: StatementData): StatementXlsxShee
   }
 
   if (s.balanceRows.length > 0) {
-    pushSection(s.useFamilyView ? 'Family & Member Balances' : 'Member Balances', 7);
+    pushSection(s.useFamilyView ? 'Group & Member Balances' : 'Member Balances', 7);
     summaryRows.push(
       headerRow([
         'Name',
@@ -1351,7 +1378,7 @@ export function buildStatementXlsxSheets(data: StatementData): StatementXlsxShee
         b.netBalance > 0.005 ? 6 : b.netBalance < -0.005 ? 7 : 5;
       summaryRows.push([
         { value: b.name, style: 8 },
-        { value: b.isFamily ? `Family (${b.memberCount})` : 'Individual', style: 4 },
+        { value: b.isFamily ? `Group (${b.memberCount})` : 'Individual', style: 4 },
         { value: b.breakdownText || '—', style: 4 },
         { value: roundMoneyNum(b.totalPaid), style: 5 },
         { value: roundMoneyNum(b.totalOwed), style: 5 },
@@ -1435,7 +1462,7 @@ export function buildStatementXlsxSheets(data: StatementData): StatementXlsxShee
       { value: '', style: 1 },
       { value: '', style: 1 },
     ],
-    headerRow(['Date', 'From', 'Settled By / Payer', 'To', 'Family / Leg Breakdown', 'Note', `Amount (${s.currency})`]),
+    headerRow(['Date', 'From', 'Settled By / Payer', 'To', 'Group / Leg Breakdown', 'Note', `Amount (${s.currency})`]),
   ];
   if (s.settlementRows.length === 0) {
     settlementSheetRows.push([{ value: 'No settlements recorded yet.', style: 4 }]);

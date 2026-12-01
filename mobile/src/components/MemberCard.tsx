@@ -95,7 +95,7 @@ export default function MemberCard({
               ]}
             >
               <Ionicons
-                name={familyBadge.isHead ? 'star' : 'home-outline'}
+                name={familyBadge.isHead ? 'star' : 'people-outline'}
                 size={11}
                 color={familyBadge.color?.accent || '#A855F7'}
               />
@@ -105,7 +105,7 @@ export default function MemberCard({
                   familyBadge.color ? { color: familyBadge.color.text } : null,
                 ]}
               >
-                {familyBadge.name}{familyBadge.isHead ? ' • Head' : ''}
+                {familyBadge.name}{familyBadge.isHead ? ' • Lead' : ''}
               </Text>
             </View>
           </View>

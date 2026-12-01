@@ -161,7 +161,7 @@ describe('xlsxBuilder OOXML Workbook Unit Tests', () => {
     assert.ok(sstXml.includes('Goa &amp; Gokarna &lt;Trip&gt;'));
     assert.ok(sstXml.includes('Palolem Beach'));
     assert.ok(sstXml.includes('Bob Family'));
-    assert.ok(sstXml.includes('Grouped by Family'));
+    assert.ok(sstXml.includes('Grouped by Group'));
     assert.ok(sheet2Xml.includes('<f>SUM(G3:G3)</f>'));
     assert.ok(sheet3Xml.includes('<f>SUM(G3:G3)</f>'));
   });

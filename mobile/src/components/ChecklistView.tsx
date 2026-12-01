@@ -39,9 +39,11 @@ type Props = {
   groupId: string;
   members: GroupMember[];
   currentUserId?: string | null;
+  groupType?: string | null;
 };
 
-export default function ChecklistView({ groupId, members, currentUserId }: Props) {
+export default function ChecklistView({ groupId, members, currentUserId, groupType }: Props) {
+  const isTripGroup = !groupType || groupType === 'Trip';
   const [data, setData] = useState<ChecklistSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'personal' | 'group'>('personal');
@@ -236,7 +238,7 @@ export default function ChecklistView({ groupId, members, currentUserId }: Props
             color={activeTab === 'personal' ? '#06090F' : '#94A3B8'}
           />
           <Text style={[styles.tabBtnText, activeTab === 'personal' && styles.tabBtnTextActive]}>
-            My Packing ({data?.personal_packed ?? 0}/{data?.personal_total ?? 0})
+            {isTripGroup ? 'My Packing' : 'My Tasks'} ({data?.personal_packed ?? 0}/{data?.personal_total ?? 0})
           </Text>
         </Pressable>
 
@@ -254,7 +256,7 @@ export default function ChecklistView({ groupId, members, currentUserId }: Props
             color={activeTab === 'group' ? '#06090F' : '#94A3B8'}
           />
           <Text style={[styles.tabBtnText, activeTab === 'group' && styles.tabBtnTextActive]}>
-            Group Gear ({data?.group_packed ?? 0}/{data?.group_total ?? 0})
+            {isTripGroup ? 'Group Gear' : 'Group Items'} ({data?.group_packed ?? 0}/{data?.group_total ?? 0})
           </Text>
         </Pressable>
       </View>
@@ -264,12 +266,18 @@ export default function ChecklistView({ groupId, members, currentUserId }: Props
         <View style={styles.hudRow}>
           <View>
             <Text style={styles.hudTitle}>
-              {activeTab === 'personal' ? 'Your Suitcase Progress' : 'Shared Group Gear'}
+              {activeTab === 'personal'
+                ? isTripGroup
+                  ? 'Your Suitcase Progress'
+                  : 'Your Checklist Progress'
+                : isTripGroup
+                  ? 'Shared Group Gear'
+                  : 'Shared Group Checklist'}
             </Text>
             <Text style={styles.hudSubtitle}>
               {total === 0
                 ? 'No items added yet'
-                : `${packed} of ${total} items packed (${progressPercent}%)`}
+                : `${packed} of ${total} items ${isTripGroup ? 'packed' : 'completed'} (${progressPercent}%)`}
             </Text>
           </View>
           <View style={styles.progressPill}>
@@ -283,11 +291,11 @@ export default function ChecklistView({ groupId, members, currentUserId }: Props
 
         {activeTab === 'personal' ? (
           <Text style={styles.privacyNote}>
-            🔒 Your checkmarks are private to you. Other members cannot see what you packed.
+            Your checkmarks are private to you. Other members cannot see your personal progress.
           </Text>
         ) : (
           <Text style={styles.privacyNote}>
-            👥 Shared items needed once for the group. Anyone can volunteer to bring unassigned gear.
+            Shared items for the group. Anyone can volunteer to handle unassigned tasks or supplies.
           </Text>
         )}
       </View>
@@ -543,6 +551,7 @@ export default function ChecklistView({ groupId, members, currentUserId }: Props
         visible={showImportModal}
         onClose={() => setShowImportModal(false)}
         onImport={handleImport}
+        groupType={groupType}
       />
 
       <AddChecklistItemModal

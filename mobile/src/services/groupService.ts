@@ -19,6 +19,7 @@ export type GroupSettings = {
   type: string;
   currency: string;
   description?: string | null;
+  budget?: number | string | null;
   created_at?: string | null;
   is_owner?: boolean;
   role?: GroupRole;
@@ -31,6 +32,7 @@ export type GroupSummary = {
   type: string;
   currency: string;
   description?: string | null;
+  budget?: number | string | null;
   created_at?: string | null;
   user_net_balance?: number | string | null;
   user_paid?: number | string | null;
@@ -48,6 +50,7 @@ export type GroupMemberRole = {
   display_name?: string | null;
   role: GroupRole;
   status: 'pending' | 'active' | string;
+  is_placeholder?: boolean;
   created_at?: string | null;
 };
 
@@ -77,6 +80,7 @@ export type GroupOverviewExpense = {
   split_type: string;
   category: string;
   paid_by: string;
+  notes?: string | null;
   location_name?: string | null;
   created_at: string;
   expense_date?: string | null;
@@ -90,6 +94,7 @@ export type GroupOverview = {
   type: string;
   currency: string;
   description?: string | null;
+  budget?: number | string | null;
   created_at?: string | null;
   is_owner: boolean;
   role: GroupRole;
@@ -143,6 +148,7 @@ export function invalidateGroupOverview(groupId: string) {
 export function clearGroupOverviewCache() {
   groupOverviewCache.clear();
   groupSettingsCache.clear();
+  groupOverviewRequests.clear();
 }
 
 export async function getGroupOverview(groupId: string, signal?: AbortSignal) {
@@ -239,7 +245,13 @@ export async function getGroups() {
   }
 }
 
-export async function createGroup(input: { name: string; type: string; currency?: string; description?: string }) {
+export async function createGroup(input: {
+  name: string;
+  type: string;
+  currency?: string;
+  description?: string;
+  budget?: number | null;
+}) {
   try {
     const data = await apiRequest<GroupSummary>('/groups', {
       method: 'POST',
@@ -248,6 +260,7 @@ export async function createGroup(input: { name: string; type: string; currency?
         type: input.type,
         currency: input.currency || 'INR',
         description: input.description || null,
+        budget: input.budget ?? null,
       },
     });
     clearGroupOverviewCache();
@@ -280,13 +293,55 @@ export async function getGroupSettings(groupId: string) {
   }
 }
 
-export async function updateGroupSettings(input: { groupId: string; name: string; type: string; currency: string; description?: string }) {
+export async function updateGroupSettings(input: {
+  groupId: string;
+  name: string;
+  type: string;
+  currency: string;
+  description?: string;
+  budget?: number | null;
+}) {
   try {
+    const body: Record<string, any> = {
+      name: input.name,
+      type: input.type,
+      currency: input.currency,
+      description: input.description?.trim() || null,
+    };
+    if (input.budget !== undefined) {
+      body.budget = input.budget;
+    }
     const data = await apiRequest<GroupSettings>(`/groups/${input.groupId}`, {
       method: 'PATCH',
-      body: { name: input.name, type: input.type, currency: input.currency, description: input.description?.trim() || null },
+      body,
     });
     invalidateGroupOverview(input.groupId);
+    return { data, error: null };
+  } catch (error: any) {
+    return { data: null, error };
+  }
+}
+
+export async function updateGroupBudget(groupId: string, budget: number | null) {
+  try {
+    const data = await apiRequest<GroupSettings>(`/groups/${groupId}/budget`, {
+      method: 'PATCH',
+      body: { budget },
+    });
+    invalidateGroupOverview(groupId);
+    return { data, error: null };
+  } catch (error: any) {
+    return { data: null, error };
+  }
+}
+
+export async function transferGroupOwnership(groupId: string, newOwnerId: string) {
+  try {
+    const data = await apiRequest<GroupSettings>(`/groups/${groupId}/transfer-ownership`, {
+      method: 'POST',
+      body: { new_owner_id: newOwnerId },
+    });
+    invalidateGroupOverview(groupId);
     return { data, error: null };
   } catch (error: any) {
     return { data: null, error };

@@ -241,6 +241,7 @@ export default function ExpenseDetailsScreen() {
         category: expense.category,
         splitType: expense.split_type,
         paidBy: expense.paid_by,
+        notes: expense.notes,
         locationName: expense.location_name,
         splits: splits.map((s) => ({ userId: s.user_id, value: Number(s.amount) })),
       },
@@ -381,6 +382,17 @@ export default function ExpenseDetailsScreen() {
                 </View>
                 <Text style={styles.infoValue} numberOfLines={2}>
                   {expense.location_name}
+                </Text>
+              </View>
+            ) : null}
+            {expense.notes ? (
+              <View style={styles.infoRow}>
+                <View style={styles.infoLabelContainer}>
+                  <Ionicons name="document-text-outline" size={18} color="#00E5FF" />
+                  <Text style={styles.infoLabel}>Notes</Text>
+                </View>
+                <Text style={styles.infoValue} numberOfLines={5}>
+                  {expense.notes}
                 </Text>
               </View>
             ) : null}

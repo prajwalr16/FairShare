@@ -174,6 +174,30 @@ def get_pending_invitation(session: Session, group_id: UUID, caller: User) -> di
     }
 
 
+def _ensure_invited_local_user(session: Session, user_id: UUID, normalized_email: str) -> None:
+    app_user = session.get(User, user_id)
+    if app_user is None:
+        existing_email_user = session.scalar(select(User).where(User.email == normalized_email))
+        if existing_email_user is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="This email is already linked to a different user record.",
+            )
+        session.add(User(id=user_id, email=normalized_email))
+        session.flush()
+    elif app_user.email != normalized_email:
+        existing_email_user = session.scalar(
+            select(User).where(User.email == normalized_email, User.id != user_id)
+        )
+        if existing_email_user is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="This email is already linked to a different user record.",
+            )
+        app_user.email = normalized_email
+        session.flush()
+
+
 def invite_member(
     session: Session,
     group_id: UUID,
@@ -253,10 +277,7 @@ def invite_member(
                 ),
             )
 
-        app_user = session.get(User, user_id)
-        if app_user is None:
-            session.add(User(id=user_id, email=normalized))
-            session.flush()
+        _ensure_invited_local_user(session, user_id, normalized)
 
         member = GroupMember(
             group_id=group_id,
@@ -294,12 +315,7 @@ def invite_member(
         )
 
     user_id = UUID(str(invited_user["id"]))
-    app_user = session.get(User, user_id)
-
-    if app_user is None:
-        session.add(User(id=user_id, email=normalized))
-    else:
-        app_user.email = normalized
+    _ensure_invited_local_user(session, user_id, normalized)
 
     member = GroupMember(
         group_id=group_id,

@@ -12,10 +12,15 @@ describe('currency Utility Unit Tests', () => {
     assert.strictEqual(getCurrencySymbol('XYZ'), 'XYZ ');
   });
 
-  it('formats positive numbers with correct 2 decimal precision', () => {
-    const formatted = formatCurrency(1250.5, 'INR');
-    assert.ok(formatted.includes('₹'));
-    assert.ok(formatted.includes('1,250.50'));
+  it('formats INR with en-IN grouping and international currencies with en-US grouping', () => {
+    const inrFormatted = formatCurrency(125000.5, 'INR');
+    assert.strictEqual(inrFormatted, '₹1,25,000.50');
+
+    const usdFormatted = formatCurrency(125000.5, 'USD');
+    assert.strictEqual(usdFormatted, '$125,000.50');
+
+    const eurFormatted = formatCurrency(1000000, 'EUR');
+    assert.strictEqual(eurFormatted, '€1,000,000.00');
   });
 
   it('formats negative balances cleanly with leading minus sign', () => {

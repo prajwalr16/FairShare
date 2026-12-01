@@ -22,6 +22,7 @@ export type CreateExpenseInput = ExpenseLocationInput & {
   category: ExpenseCategory;
   splits: SplitInput[];
   expenseDate?: string | null;
+  notes?: string | null;
 };
 
 export type CreateEqualExpenseInput = ExpenseLocationInput & {
@@ -32,6 +33,7 @@ export type CreateEqualExpenseInput = ExpenseLocationInput & {
   participantIds: string[];
   category?: ExpenseCategory;
   expenseDate?: string | null;
+  notes?: string | null;
 };
 
 export type UpdateExpenseInput = CreateExpenseInput & { expenseId: string };
@@ -45,6 +47,7 @@ export type ExpenseDetailsRecord = {
   split_type: SplitType;
   category: ExpenseCategory;
   paid_by: string;
+  notes?: string | null;
   location_name: string | null;
   journey_stop_id: string | null;
   latitude: number | null;
@@ -107,6 +110,7 @@ export async function createExpense(input: CreateExpenseInput) {
       value: split.value,
     })),
     expense_date: input.expenseDate || undefined,
+    notes: input.notes?.trim() || null,
     ...locationPayload(input),
   };
 
@@ -120,6 +124,7 @@ export async function createExpense(input: CreateExpenseInput) {
       split_type: input.splitType,
       category: input.category,
       paid_by: input.paidBy,
+      notes: input.notes?.trim() || null,
       location_name: input.locationName?.trim() || null,
       journey_stop_id: input.journeyStopId || null,
       latitude: input.latitude ?? null,
@@ -168,6 +173,7 @@ export async function createExpense(input: CreateExpenseInput) {
         split_type: input.splitType,
         category: input.category,
         paid_by: input.paidBy,
+        notes: input.notes?.trim() || null,
         location_name: input.locationName?.trim() || null,
         journey_stop_id: input.journeyStopId || null,
         latitude: input.latitude ?? null,
@@ -211,6 +217,7 @@ export async function createEqualExpense(input: CreateEqualExpenseInput) {
     latitude: input.latitude,
     longitude: input.longitude,
     expenseDate: input.expenseDate,
+    notes: input.notes,
   });
 }
 
@@ -287,6 +294,7 @@ export async function updateExpense(input: UpdateExpenseInput) {
             value: split.value,
           })),
           expense_date: input.expenseDate || undefined,
+          notes: input.notes?.trim() || null,
           ...locationPayload(input),
         },
       },
