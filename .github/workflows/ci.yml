@@ -47,7 +47,7 @@ jobs:
       - run: alembic upgrade head
       - name: Verify migrated schema
         run: >-
-          python -c "from sqlalchemy import create_engine, inspect; e=create_engine(__import__('os').environ['DATABASE_URL']); i=inspect(e); required={'users','groups','group_members','expenses','expense_splits','settlements','trips','trip_stops','push_tokens','trip_checklists','trip_checklist_user_status','group_families','group_family_members'}; assert required.issubset(set(i.get_table_names(schema='public'))); print('PostgreSQL migration schema OK')"
+          python -c "from sqlalchemy import create_engine, inspect; e=create_engine(__import__('os').environ['DATABASE_URL']); i=inspect(e); required={'users','groups','group_members','expenses','expense_splits','expense_activities','settlements','trips','trip_stops','push_tokens','trip_checklists','trip_checklist_user_status','group_families','group_family_members'}; assert required.issubset(set(i.get_table_names(schema='public'))); print('PostgreSQL migration schema OK')"
       - run: pytest -q
 
   backend-sqlite: 

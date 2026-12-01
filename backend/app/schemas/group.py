@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .balance import BalanceResponse, DebtRelationship
 from .common import APIModel
-from .expense import ExpenseSummary
+from .expense import ExpenseActivityResponse, ExpenseSummary
 from .family import FamilyBalanceOut, FamilyDebtRelationship, GroupFamilyOut
 from .settlement import SettlementResponse
 
@@ -198,6 +198,7 @@ class GroupOverview(APIModel):
     top_debts: list[DebtRelationship]
     recent_expenses: list[ExpenseSummary]
     recent_settlements: list[SettlementResponse] = Field(default_factory=list)
+    recent_activities: list[ExpenseActivityResponse] = Field(default_factory=list)
 
 
 class GroupFinancialResponse(APIModel):

@@ -14,7 +14,7 @@ from ..core.security import CurrentUser, ensure_user, get_current_user, set_data
 from ..models import GroupMember, User
 from ..repositories.settlement_repository import list_settlements
 from ..schemas.balance import BalanceResponse
-from ..schemas.expense import ExpenseCreate, ExpenseDetails, ExpenseSummary, SUPPORTED_EXPENSE_CATEGORIES
+from ..schemas.expense import ExpenseActivityResponse, ExpenseCreate, ExpenseDetails, ExpenseSummary, SUPPORTED_EXPENSE_CATEGORIES
 from ..schemas.group import (
     AcceptInvitation, GroupBudgetUpdate, GroupCreate, GroupFinancialResponse, GroupOverview, GroupSettings,
     GroupSummary, GroupUpdate, InviteMember, MemberBatchCreate, MemberResponse,
@@ -43,7 +43,7 @@ from ..schemas.settlement import SettlementCreate, SettlementResponse, Settlemen
 from ..schemas.user import UserProfileUpdate, UserResponse
 from ..services.balance_service import compute_balances, compute_financial_snapshot
 from ..services.debt_service import get_group_debts
-from ..services.expense_service import create_expense, delete_expense, get_details, list_group_expenses, update_expense
+from ..services.expense_service import create_expense, delete_expense, get_details, list_expense_activities, list_group_expenses, update_expense
 from ..services.family_service import create_group_family, delete_group_family, list_group_families, update_group_family
 from ..services.group_service import create_group, delete_group, get_overview, get_settings, leave_group, list_groups, list_members, remove_member, transfer_ownership, update_group_budget, update_role, update_settings
 from ..services.notification_service import (
@@ -388,6 +388,10 @@ def history(group_id: UUID, limit: int = Query(default=100, ge=1, le=200), categ
     return {
         "expenses": list_group_expenses(session, group_id, user.id, limit, category if category != "All" else None, scope),
         "settlements": list_settlements(session, group_id, limit),
+        "activities": [
+            ExpenseActivityResponse.model_validate(item)
+            for item in list_expense_activities(session, group_id, user.id, limit)
+        ],
     }
 
 

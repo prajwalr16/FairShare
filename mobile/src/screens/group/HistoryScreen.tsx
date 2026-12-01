@@ -15,13 +15,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 
 import ExpenseCard from '../../components/ExpenseCard';
+import ExpenseActivityCard from '../../components/ExpenseActivityCard';
 import UniversalScrollView from '../../components/UniversalScrollView';
 import PaidByPickerModal from '../../components/PaidByPickerModal';
 import { supabase } from '../../config/supabase';
 import { getGroupExpenses } from '../../services/expenseService';
 import { getGroupMembers, GroupMember } from '../../services/memberService';
 import { getGroupSettlements, GroupSettlement } from '../../services/settlementService';
-import { getGroupSettings } from '../../services/groupService';
+import { ExpenseActivityRecord, getGroupHistory, getGroupSettings } from '../../services/groupService';
 import { formatCurrency } from '../../utils/currency';
 import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_ICONS, ExpenseCategory } from '../../constants/expenseCategories';
 
@@ -50,6 +51,7 @@ export default function HistoryScreen() {
   const [query, setQuery] = useState('');
   const [currency, setCurrency] = useState('INR');
   const [expenses, setExpenses] = useState<any[]>([]);
+  const [activities, setActivities] = useState<ExpenseActivityRecord[]>([]);
   const [settlements, setSettlements] = useState<GroupSettlement[]>([]);
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [loading, setLoading] = useState(true);
@@ -69,17 +71,19 @@ export default function HistoryScreen() {
   const load = useCallback(async () => {
     if (!groupId) return;
     setLoading(true);
-    const [settings, expenseResult, settlementResult, memberResult] = await Promise.all([
+    const [settings, expenseResult, settlementResult, memberResult, historyResult] = await Promise.all([
       getGroupSettings(groupId),
       getGroupExpenses(groupId, 200, expenseCategory, expenseScope, paidByFilter),
       getGroupSettlements(groupId),
       getGroupMembers(groupId),
+      getGroupHistory(groupId, 200),
     ]);
 
     if (settings.data?.currency) setCurrency(settings.data.currency);
     setExpenses(expenseResult.data || []);
     setSettlements(settlementResult.data || []);
     setMembers(memberResult.data || []);
+    setActivities(historyResult.data?.activities || []);
     setLoading(false);
   }, [groupId, expenseCategory, expenseScope, paidByFilter]);
 
@@ -135,8 +139,23 @@ export default function HistoryScreen() {
     [settlements, names, normalizedQuery, range],
   );
 
+  const visibleActivities = useMemo(
+    () => {
+      const activeIds = new Set(expenses.map((e) => e.id));
+      return activities.filter((act) => {
+        if (act.action === 'created' && act.expense_id && activeIds.has(act.expense_id)) return false;
+        if (expenseCategory !== 'All' && act.category !== expenseCategory) return false;
+        if (!withinRange(act.created_at, range)) return false;
+        if (!normalizedQuery) return true;
+        return `${act.title} ${act.actor_name} ${act.details || ''}`.toLowerCase().includes(normalizedQuery);
+      });
+    },
+    [activities, expenses, expenseCategory, range, normalizedQuery],
+  );
+
   type HistoryItem =
     | { kind: 'expense'; id: string; timestamp: number; expense: any }
+    | { kind: 'activity'; id: string; timestamp: number; activity: ExpenseActivityRecord }
     | { kind: 'settlement'; id: string; timestamp: number; settlement: GroupSettlement };
 
   const timelineItems = useMemo(() => {
@@ -147,6 +166,10 @@ export default function HistoryScreen() {
         const ts = d ? new Date(d).getTime() : 0;
         items.push({ kind: 'expense', id: exp.id, timestamp: Number.isNaN(ts) ? 0 : ts, expense: exp });
       });
+      visibleActivities.forEach((act) => {
+        const ts = act.created_at ? new Date(act.created_at).getTime() : 0;
+        items.push({ kind: 'activity', id: act.id, timestamp: Number.isNaN(ts) ? 0 : ts, activity: act });
+      });
     }
     if (filter === 'All' || filter === 'Settlements') {
       visibleSettlements.forEach((st) => {
@@ -155,7 +178,7 @@ export default function HistoryScreen() {
       });
     }
     return items.sort((a, b) => b.timestamp - a.timestamp);
-  }, [filter, visibleExpenses, visibleSettlements]);
+  }, [filter, visibleExpenses, visibleActivities, visibleSettlements]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -351,6 +374,25 @@ export default function HistoryScreen() {
                       expense={expense}
                       currency={currency}
                       payerName={payerName}
+                    />
+                  );
+                }
+                if (item.kind === 'activity') {
+                  const act = item.activity;
+                  return (
+                    <ExpenseActivityCard
+                      key={`act-${act.id}`}
+                      activity={act}
+                      currency={currency}
+                      onPress={
+                        act.action !== 'deleted' && act.expense_id
+                          ? () =>
+                              navigation.navigate('ExpenseDetails', {
+                                expenseId: act.expense_id,
+                                groupId,
+                              })
+                          : undefined
+                      }
                     />
                   );
                 }

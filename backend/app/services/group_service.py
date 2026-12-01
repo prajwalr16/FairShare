@@ -314,19 +314,46 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
             LEFT JOIN public.users uf ON uf.id = s.from_user_id
             LEFT JOIN public.users ut ON ut.id = s.to_user_id
             LEFT JOIN public.users up ON up.id = s.paid_by_user_id
+        ),
+        recent_activities AS (
+            SELECT COALESCE(jsonb_agg(
+                jsonb_build_object(
+                    'id', ea.id,
+                    'group_id', ea.group_id,
+                    'expense_id', ea.expense_id,
+                    'action', ea.action,
+                    'actor_user_id', ea.actor_user_id,
+                    'actor_name', ea.actor_name,
+                    'title', ea.title,
+                    'amount', ea.amount,
+                    'previous_amount', ea.previous_amount,
+                    'previous_title', ea.previous_title,
+                    'category', ea.category,
+                    'details', ea.details,
+                    'created_at', ea.created_at
+                ) ORDER BY ea.created_at DESC
+            ), '[]'::jsonb) AS data
+            FROM (
+                SELECT * FROM public.expense_activities
+                WHERE group_id = :group_id
+                ORDER BY created_at DESC
+                LIMIT 8
+            ) ea
         )
         SELECT
             g.id, g.owner_id, g.name, g.type, g.currency, g.description, g.budget, g.created_at,
             CASE WHEN g.owner_id = CAST(:user_id AS uuid) THEN 'owner' ELSE gm.role END AS role,
             bj.data AS balances,
             re.data AS recent_expenses,
-            rs.data AS recent_settlements
+            rs.data AS recent_settlements,
+            ra.data AS recent_activities
         FROM public.groups g
         LEFT JOIN public.group_members gm
           ON gm.group_id = g.id AND gm.user_id = CAST(:user_id AS uuid) AND gm.status = 'active'
         CROSS JOIN balance_json bj
         CROSS JOIN recent_expenses re
         CROSS JOIN recent_settlements rs
+        CROSS JOIN recent_activities ra
         WHERE g.id = :group_id
           AND (g.owner_id = CAST(:user_id AS uuid) OR gm.id IS NOT NULL)
         """
@@ -338,12 +365,15 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
     raw_balances = row["balances"]
     raw_recent = row["recent_expenses"]
     raw_settlements = row["recent_settlements"]
+    raw_activities = row["recent_activities"]
     if isinstance(raw_balances, str):
         raw_balances = json.loads(raw_balances)
     if isinstance(raw_recent, str):
         raw_recent = json.loads(raw_recent)
     if isinstance(raw_settlements, str):
         raw_settlements = json.loads(raw_settlements)
+    if isinstance(raw_activities, str):
+        raw_activities = json.loads(raw_activities)
 
     balances: list[dict] = []
     for item in raw_balances or []:
@@ -373,6 +403,7 @@ def _postgres_group_overview(session: Session, group_id: UUID, user_id: UUID) ->
         "top_debts": simplified[:3],
         "recent_expenses": raw_recent or [],
         "recent_settlements": raw_settlements or [],
+        "recent_activities": raw_activities or [],
     }
 
 
@@ -388,8 +419,17 @@ def get_overview(session: Session, group_id: UUID, user_id: UUID) -> dict:
     group, role = get_group_and_role(session, group_id, user_id)
     financial = compute_group_overview_financial(session, group_id, user_id)
     current = next((b for b in financial["balances"] if b["user_id"] == user_id), None)
+    from ..models import ExpenseActivity
     from ..repositories.expense_repository import list_expenses
     from ..repositories.settlement_repository import list_settlements
+    recent_activities = list(
+        session.scalars(
+            select(ExpenseActivity)
+            .where(ExpenseActivity.group_id == group_id)
+            .order_by(ExpenseActivity.created_at.desc())
+            .limit(8)
+        ).all()
+    )
     return {
         "id": group.id, "owner_id": group.owner_id, "name": group.name, "type": group.type,
         "currency": group.currency, "description": group.description, "budget": group.budget,
@@ -397,6 +437,7 @@ def get_overview(session: Session, group_id: UUID, user_id: UUID) -> dict:
         "is_owner": group.owner_id == user_id, "role": role, "current_user_balance": current,
         "top_debts": financial["simplified"][:3], "recent_expenses": list_expenses(session, group_id, limit=5),
         "recent_settlements": list_settlements(session, group_id, limit=5),
+        "recent_activities": recent_activities,
     }
 
 

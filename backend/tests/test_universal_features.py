@@ -212,3 +212,127 @@ def test_ownership_transfer_and_old_owner_leave(client, seed_users, set_actor):
 
     leave = client.post(f"/api/v1/groups/{gid}/leave")
     assert leave.status_code == 204
+
+
+def test_partial_settled_equal_rebalance_and_expense_activity_audit_log(client, seed_users, set_actor):
+    import importlib.util
+    from pathlib import Path
+    from uuid import uuid4
+    from app.models import Expense, ExpenseSplit, GroupMember, Settlement
+    from tests.conftest import TestingSessionLocal
+
+    mig_path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0017_rebalance_partial_and_activity.py"
+    spec = importlib.util.spec_from_file_location("mig0017", mig_path)
+    assert spec and spec.loader
+    mig0017 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig0017)
+
+    set_actor(USER_A)
+    gid = client.post(
+        "/api/v1/groups",
+        json={"name": "Mangalore Test", "type": "Trip", "currency": "INR"},
+    ).json()["id"]
+
+    with TestingSessionLocal() as session:
+        session.add(GroupMember(group_id=UUID(gid), user_id=USER_B, email="b@example.com", role="member", status="active"))
+        session.add(GroupMember(group_id=UUID(gid), user_id=USER_C, email="c@example.com", role="member", status="active"))
+        session.commit()
+
+        # Simulate historical skewed Equal splits where USER_B settled to zero,
+        # while USER_A & USER_C remained unsettled with 0.04 skew on Shashikala-equivalent USER_C.
+        exp_id = uuid4()
+        session.add(
+            Expense(
+                id=exp_id,
+                group_id=UUID(gid),
+                title="Skewed Dinner",
+                amount=Decimal("100.00"),
+                paid_by=USER_A,
+                split_type="Equal",
+                category="Food",
+            )
+        )
+        session.flush()
+        session.add_all(
+            [
+                ExpenseSplit(expense_id=exp_id, user_id=USER_A, amount=Decimal("33.32")),
+                ExpenseSplit(expense_id=exp_id, user_id=USER_B, amount=Decimal("33.32")),
+                ExpenseSplit(expense_id=exp_id, user_id=USER_C, amount=Decimal("33.36")),
+            ]
+        )
+        session.add(
+            Settlement(
+                group_id=UUID(gid),
+                from_user_id=USER_B,
+                to_user_id=USER_A,
+                amount=Decimal("33.32"),
+                note="Settled old share",
+                created_by=USER_B,
+            )
+        )
+        session.commit()
+
+        mig0017._rebalance_partially_settled_groups(session.connection())
+        session.commit()
+
+    fin = client.get(f"/api/v1/groups/{gid}/financial").json()
+    bal_map = {UUID(b["user_id"]): Decimal(str(b["net_balance"])) for b in fin["balances"]}
+    owed_map = {UUID(b["user_id"]): Decimal(str(b["total_owed"])) for b in fin["balances"]}
+
+    # Settled USER_B remains untouched at exact 0.00 net balance
+    assert bal_map[USER_B] == Decimal("0.00")
+    assert owed_map[USER_B] == Decimal("33.32")
+    # Remaining 100.00 - 33.32 = 66.68 divides EXACTLY equally -> 33.34 each!
+    assert owed_map[USER_A] == Decimal("33.34")
+    assert owed_map[USER_C] == Decimal("33.34")
+
+    # Verify Activity log tracks add -> edit -> delete persistently
+    created = client.post(
+        f"/api/v1/groups/{gid}/expenses",
+        json={
+            "title": "Boat Tickets",
+            "amount": "500.00",
+            "paid_by": str(USER_A),
+            "split_type": "Equal",
+            "category": "Tickets",
+            "splits": [
+                {"user_id": str(USER_A), "value": 1},
+                {"user_id": str(USER_C), "value": 1},
+            ],
+        },
+    )
+    assert created.status_code == 201
+    created_exp_id = created.json()["id"]
+
+    edited = client.put(
+        f"/api/v1/expenses/{created_exp_id}",
+        json={
+            "title": "Ferry Tickets",
+            "amount": "650.00",
+            "paid_by": str(USER_A),
+            "split_type": "Equal",
+            "category": "Tickets",
+            "splits": [
+                {"user_id": str(USER_A), "value": 1},
+                {"user_id": str(USER_C), "value": 1},
+            ],
+        },
+    )
+    assert edited.status_code == 200
+
+    deleted = client.delete(f"/api/v1/expenses/{created_exp_id}")
+    assert deleted.status_code == 204
+
+    hist = client.get(f"/api/v1/groups/{gid}/history").json()
+    acts = hist["activities"]
+    actions = [a["action"] for a in acts]
+    assert actions == ["deleted", "edited", "created"]
+    assert acts[0]["title"] == "Ferry Tickets"
+    assert Decimal(str(acts[0]["amount"])) == Decimal("650.00")
+    assert Decimal(str(acts[1]["previous_amount"])) == Decimal("500.00")
+    assert acts[1]["previous_title"] == "Boat Tickets"
+
+    ov = client.get(f"/api/v1/groups/{gid}/overview").json()
+    assert len(ov["recent_activities"]) >= 3
+    assert ov["recent_activities"][0]["action"] == "deleted"
+

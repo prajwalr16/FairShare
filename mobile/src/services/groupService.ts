@@ -87,6 +87,22 @@ export type GroupOverviewExpense = {
   updated_at?: string | null;
 };
 
+export type ExpenseActivityRecord = {
+  id: string;
+  group_id: string;
+  expense_id?: string | null;
+  action: 'created' | 'edited' | 'deleted' | string;
+  actor_user_id?: string | null;
+  actor_name: string;
+  title: string;
+  amount: number | string;
+  previous_amount?: number | string | null;
+  previous_title?: string | null;
+  category: string;
+  details?: string | null;
+  created_at: string;
+};
+
 export type GroupOverview = {
   id: string;
   owner_id: string;
@@ -102,6 +118,7 @@ export type GroupOverview = {
   top_debts: GroupDebt[];
   recent_expenses: GroupOverviewExpense[];
   recent_settlements?: GroupHistorySettlement[];
+  recent_activities?: ExpenseActivityRecord[];
 };
 
 export type GroupHistorySettlement = {
@@ -126,6 +143,7 @@ export type GroupHistorySettlement = {
 export type GroupHistory = {
   expenses: GroupOverviewExpense[];
   settlements: GroupHistorySettlement[];
+  activities?: ExpenseActivityRecord[];
 };
 
 const GROUPS_CACHE_PREFIX = 'fairshare:groups:v2:';
